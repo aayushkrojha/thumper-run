@@ -172,6 +172,7 @@ addEventListener('keydown', e => {
   keys[e.code] = true; initAudio();
 });
 addEventListener('keyup', e => { keys[e.code] = false; });
+cv.addEventListener('pointerdown', () => { window.focus(); initAudio(); if (state === 'title') pressed.Enter = true; });
 addEventListener('blur', () => { for (const k in keys) keys[k] = false; if (state === 'play') state = 'pause'; });
 function hit(...codes) { for (const c of codes) if (pressed[c]) { pressed[c] = false; return true; } return false; }
 
@@ -762,7 +763,7 @@ function drawHUDNes(P) {
 }
 
 // ---------- GAME STATE ----------
-let state = 'loading', G = null, hiScore = +(localStorage.getItem('thumperHi') || 0), titleT = 0;
+let state = 'loading', G = null, hiScore = (() => { try { return +(localStorage.getItem('thumperHi') || 0); } catch (e) { return 0; } })(), titleT = 0;
 const EDEF = {
   hness:   { name: "HONDA H'NESS CB350", hp: 2, coins: 40, fire: [1.6, 2.4], laneT: [2.5, 4], life: [10, 14] },
   ronin:   { name: 'TVS RONIN', hp: 2, coins: 45, fire: [1.8, 2.6], laneT: [0.9, 1.6], life: [9, 13] },
@@ -1303,13 +1304,13 @@ function updatePlay(dt) {
 
 function gameOver(reason, sub) {
   state = 'over'; G.reason = reason; G.reasonSub = sub; musicOn = false;
-  if (G.score > hiScore) { hiScore = G.score; localStorage.setItem('thumperHi', hiScore); G.newHi = true; }
+  if (G.score > hiScore) { hiScore = G.score; try { localStorage.setItem('thumperHi', hiScore); } catch (e) {} G.newHi = true; }
 }
 function stageClear() {
   const P = G.player;
   G.bonus = { fuel: Math.round(P.fuel * 100), hp: Math.round(Math.max(0, P.hp) * 10), lives: G.lives * 2000, cow: G.cowHits === 0 ? 3000 : 0 };
   G.score += G.bonus.fuel + G.bonus.hp + G.bonus.lives + G.bonus.cow;
-  if (G.score > hiScore) { hiScore = G.score; localStorage.setItem('thumperHi', hiScore); G.newHi = true; }
+  if (G.score > hiScore) { hiScore = G.score; try { localStorage.setItem('thumperHi', hiScore); } catch (e) {} G.newHi = true; }
   state = 'clear'; musicOn = false; G.clearT = 0; sfx('buy');
 }
 
@@ -1751,6 +1752,7 @@ function drawTitle(dt) {
   lines.forEach(([k, v], i) => { txt(k, 200, 134 + i * 10, 5, '#ffe46a', 'right'); txt(v, 210, 134 + i * 10, 5, '#ddd'); });
   txt('KILL RIDERS = FUEL.  WATCH YOUR RANGE.', 240, 182, 5, '#7aff7a', 'center');
   if (Math.floor(titleT * 2) % 2) txt('PRESS ENTER TO RIDE', 240, 204, 8, '#fff', 'center');
+  txt('(CLICK THE GAME FIRST IF KEYS DON\'T RESPOND)', 240, 238, 4, '#fcfcfc', 'center');
   txt('HI-SCORE ' + pad(hiScore, 7), 240, 226, 5, '#ffcf3a', 'center');
   txt('(C) 2026 THUMPER RUN', 240, 250, 4, '#888', 'center');
   if (hit('Enter', 'Space')) startGame(true);
