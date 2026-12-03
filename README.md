@@ -6,6 +6,12 @@ Kill rival riders for fuel, keep an eye on your **range**, stop at the dhaba to 
 
 **Play:** `https://<your-username>.github.io/thumper-run/`
 
+## Look
+8-bit platformer style: bright sky, green hills, bold outlined pixel riders, and a built-in pixel font (works offline).
+Other looks are still in the game. Add `?theme=neon`, `?theme=arcade`, `?theme=comic` or `?theme=classic` to the URL.
+
+The first ride starts with a short **tutorial**. Press **Enter** to skip it.
+
 ## Controls
 | Key | Action |
 |---|---|
