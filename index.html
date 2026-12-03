@@ -1,0 +1,1317 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>THUMPER RUN</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden}
+  body{display:flex;align-items:center;justify-content:center}
+  #wrap{position:relative;line-height:0}
+  canvas{display:block;image-rendering:pixelated;image-rendering:crisp-edges;background:#000}
+  #wrap::after{content:'';position:absolute;inset:0;pointer-events:none;
+    background:repeating-linear-gradient(to bottom,rgba(0,0,0,0) 0,rgba(0,0,0,0) 2px,rgba(0,0,0,.22) 3px,rgba(0,0,0,.22) 4px);
+    box-shadow:inset 0 0 120px rgba(0,0,0,.75)}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c"></canvas></div>
+<script>
+'use strict';
+/* =====================================================================
+   THUMPER RUN — Stage 1: City Highway
+   A retro side-scrolling motorcycle shooter. Single file, no libraries.
+   ===================================================================== */
+
+// ---------- CORE SETUP ----------
+const W = 480, H = 270;                 // logical resolution (rendered at 2x)
+const LANES = [200, 228, 256];          // ground Y of each lane
+const ROAD_TOP = 180, ROAD_BOT = 262;
+const PIT_KM = 3, BOSS_KM = 6;
+const KM_PER = 1 / 2400;                // km travelled per (km/h * second)
+const FONT = '"Press Start 2P", monospace';
+
+const cv = document.getElementById('c');
+cv.width = 960; cv.height = 540;
+const ctx = cv.getContext('2d');
+function fit() {
+  const s = Math.min(innerWidth / 960, innerHeight / 540);
+  cv.style.width = (960 * s) + 'px'; cv.style.height = (540 * s) + 'px';
+}
+addEventListener('resize', fit); fit();
+
+const rand = (a, b) => a + Math.random() * (b - a);
+const ri = (a, b) => Math.floor(rand(a, b + 1));
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const pick = a => a[Math.floor(Math.random() * a.length)];
+const pad = (n, l) => String(Math.max(0, Math.floor(n))).padStart(l, '0');
+
+function R(x, y, w, h, c) { ctx.fillStyle = c; ctx.fillRect(Math.round(x), Math.round(y), w, h); }
+function txt(s, x, y, size, color, align = 'left', shadow = true) {
+  ctx.font = size + 'px ' + FONT; ctx.textAlign = align; ctx.textBaseline = 'top';
+  if (shadow) { ctx.fillStyle = '#000'; ctx.fillText(s, x + 1, y + 1); }
+  ctx.fillStyle = color; ctx.fillText(s, x, y);
+}
+function makeCanvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+
+// ---------- AUDIO (Web Audio, all synthesized) ----------
+let AC = null, master, musicGain, sfxGain, noiseBuf, mooFilter, muted = false;
+function initAudio() {
+  if (AC) { if (AC.state === 'suspended') AC.resume(); return; }
+  try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return; }
+  master = AC.createGain(); master.gain.value = 0.5; master.connect(AC.destination);
+  musicGain = AC.createGain(); musicGain.gain.value = 0.32; musicGain.connect(master);
+  sfxGain = AC.createGain(); sfxGain.gain.value = 0.8; sfxGain.connect(master);
+  mooFilter = AC.createBiquadFilter(); mooFilter.type = 'lowpass'; mooFilter.frequency.value = 700; mooFilter.connect(sfxGain);
+  noiseBuf = AC.createBuffer(1, AC.sampleRate, AC.sampleRate);
+  const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+}
+function tone(f, dur, type, vol, f2, at, dest) {
+  if (!AC) return; at = at || AC.currentTime;
+  const o = AC.createOscillator(), g = AC.createGain();
+  o.type = type || 'square'; o.frequency.setValueAtTime(f, at);
+  if (f2) o.frequency.exponentialRampToValueAtTime(f2, at + dur);
+  g.gain.setValueAtTime(vol, at); g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+  o.connect(g); g.connect(dest || sfxGain); o.start(at); o.stop(at + dur + 0.02);
+}
+function noise(dur, vol, ftype, freq, at, dest, f2) {
+  if (!AC) return; at = at || AC.currentTime;
+  const s = AC.createBufferSource(); s.buffer = noiseBuf;
+  const f = AC.createBiquadFilter(); f.type = ftype || 'lowpass'; f.frequency.setValueAtTime(freq || 1000, at);
+  if (f2) f.frequency.exponentialRampToValueAtTime(f2, at + dur);
+  const g = AC.createGain(); g.gain.setValueAtTime(vol, at); g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+  s.connect(f); f.connect(g); g.connect(dest || sfxGain); s.start(at, Math.random() * 0.5); s.stop(at + dur + 0.02);
+}
+const SFX = {
+  shoot() { noise(0.07, 0.22, 'highpass', 1800); tone(820, 0.05, 'square', 0.06, 260); },
+  smg() { noise(0.04, 0.16, 'highpass', 2200); tone(600, 0.03, 'square', 0.04, 300); },
+  shotgun() { noise(0.14, 0.35, 'lowpass', 2500, 0, 0, 400); tone(160, 0.1, 'square', 0.1, 60); },
+  eshoot() { tone(420, 0.08, 'square', 0.05, 160); noise(0.05, 0.08, 'bandpass', 1400); },
+  boom(big) { noise(big ? 1.0 : 0.55, big ? 0.6 : 0.45, 'lowpass', big ? 900 : 1300, 0, 0, 60); tone(110, big ? 0.6 : 0.35, 'sine', 0.45, 35); },
+  hit() { tone(240, 0.14, 'square', 0.14, 80); noise(0.08, 0.15, 'lowpass', 900); },
+  tick() { tone(1400, 0.03, 'square', 0.04, 900); },
+  pickup() { const t = AC && AC.currentTime; [660, 880, 1320].forEach((f, i) => tone(f, 0.07, 'square', 0.09, null, t + i * 0.06)); },
+  fuel() { const t = AC && AC.currentTime; [0, 1, 2].forEach(i => tone(260 + i * 60, 0.07, 'triangle', 0.22, 480 + i * 60, t + i * 0.07)); },
+  honk() { const t = AC && AC.currentTime; [0, 0.24].forEach(d => { tone(415, 0.18, 'square', 0.09, null, t + d); tone(523, 0.18, 'square', 0.07, null, t + d); }); },
+  moo() { tone(190, 0.8, 'sawtooth', 0.35, 115, 0, mooFilter); },
+  thump(v) { tone(62, 0.09, 'sine', 0.32 * v, 34); noise(0.04, 0.07 * v, 'lowpass', 320); },
+  sputter() { tone(48, 0.06, 'square', 0.12, 30); },
+  clank() { tone(1300, 0.05, 'square', 0.05, 900); },
+  bump() { tone(90, 0.2, 'square', 0.18, 40); noise(0.15, 0.2, 'lowpass', 500); },
+  beep() { tone(1000, 0.08, 'square', 0.06); },
+  warn() { const t = AC && AC.currentTime; for (let i = 0; i < 6; i++) tone(i % 2 ? 660 : 880, 0.24, 'square', 0.08, null, t + i * 0.25); },
+  rev() { tone(90, 0.5, 'sawtooth', 0.12, 260); },
+  select() { tone(880, 0.04, 'square', 0.06); },
+  buy() { const t = AC && AC.currentTime; [523, 659, 784, 1046].forEach((f, i) => tone(f, 0.08, 'square', 0.08, null, t + i * 0.06)); },
+  deny() { tone(150, 0.2, 'square', 0.12, 110); },
+  slip() { tone(1200, 0.4, 'sine', 0.05, 300); },
+};
+function sfx(name, a) { if (AC && !muted) SFX[name](a); }
+
+// --- chiptune music ---
+const BASS = [[45,57,45,57,45,57,52,55],[45,57,45,57,45,57,52,55],[41,53,41,53,41,53,48,53],[43,55,43,55,43,55,50,55]];
+const LEAD = [69,0,72,0,76,74,72,69, 71,0,72,71,69,67,69,0, 65,0,69,0,72,74,72,69, 67,0,71,0,74,76,74,71];
+const LEAD_BOSS = [81,0,81,79,76,0,76,74, 72,74,76,0,74,72,71,0, 77,0,77,76,72,0,72,71, 71,72,74,0,76,0,79,80];
+let musicOn = false, mStep = 0, mNext = 0, mTempo = 0.19, bossMusic = false;
+const midiF = m => 440 * Math.pow(2, (m - 69) / 12);
+function updateMusic() {
+  if (!AC || !musicOn || muted) return;
+  if (mNext < AC.currentTime) mNext = AC.currentTime + 0.05;
+  while (mNext < AC.currentTime + 0.2) {
+    const s = mStep, t = mNext, i = s % 8, bar = Math.floor(s / 8) % 4;
+    tone(midiF(BASS[bar][i] - (bossMusic ? 0 : 0)), mTempo * 0.9, 'triangle', 0.22, null, t, musicGain);
+    const L = (bossMusic ? LEAD_BOSS : LEAD)[s];
+    if (L) tone(midiF(L), mTempo * 0.85, 'square', 0.045, null, t, musicGain);
+    if (i % 2 === 0) tone(150, 0.1, 'sine', 0.35, 45, t, musicGain);
+    else noise(0.03, 0.05, 'highpass', 7000, t, musicGain);
+    if (bossMusic && i === 4) noise(0.1, 0.12, 'bandpass', 1800, t, musicGain);
+    mStep = (mStep + 1) % 32; mNext += mTempo;
+  }
+}
+
+// ---------- INPUT ----------
+const keys = {}, pressed = {};
+addEventListener('keydown', e => {
+  if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code)) e.preventDefault();
+  if (!keys[e.code]) pressed[e.code] = true;
+  keys[e.code] = true; initAudio();
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; if (state === 'play') state = 'pause'; });
+function hit(...codes) { for (const c of codes) if (pressed[c]) { pressed[c] = false; return true; } return false; }
+
+// ---------- SPRITES (procedural pixel art) ----------
+function sprite(w, h, fn) {
+  const c = makeCanvas(w, h), g = c.getContext('2d');
+  fn((x, y, ww, hh, col) => { g.fillStyle = col; g.fillRect(x, y, ww, hh); }, g); return c;
+}
+function whiteOf(c) {
+  const w = makeCanvas(c.width, c.height), g = w.getContext('2d');
+  g.drawImage(c, 0, 0); g.globalCompositeOperation = 'source-in'; g.fillStyle = '#fff'; g.fillRect(0, 0, w.width, w.height); return w;
+}
+function ln(p, x0, y0, x1, y1, c, w = 1) {
+  const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0));
+  for (let i = 0; i <= n; i++) { const t = n ? i / n : 0; p(Math.round(x0 + (x1 - x0) * t), Math.round(y0 + (y1 - y0) * t), w, w, c); }
+}
+function disc(p, cx, cy, r, col) {
+  for (let y = -r; y <= r; y++) for (let x = -r; x <= r; x++) if (x * x + y * y <= r * r + r * 0.8) p(cx + x, cy + y, 1, 1, col);
+}
+function wheel(p, cx, cy, frame, knobby, r = 8) {
+  const ro = r * r + r, rr = (r - 2) * (r - 2) + 2, rh = (r - 3) * (r - 3);
+  for (let y = -r - 1; y <= r + 1; y++) for (let x = -r - 1; x <= r + 1; x++) {
+    const d = x * x + y * y;
+    if (d <= ro && d > rr) p(cx + x, cy + y, 1, 1, '#131313');
+    else if (d <= rr && d > rh) p(cx + x, cy + y, 1, 1, '#a8a8a8');
+    else if (d <= rh) p(cx + x, cy + y, 1, 1, '#262626');
+  }
+  const angs = frame ? [Math.PI / 4, 3 * Math.PI / 4, Math.PI / 8 * 3, Math.PI / 8 * 7] : [0, Math.PI / 2, Math.PI / 8, Math.PI / 8 * 5];
+  for (const a of angs) for (let t = -(r - 3); t <= r - 3; t++) p(Math.round(cx + Math.cos(a) * t), Math.round(cy + Math.sin(a) * t), 1, 1, '#7c7c7c');
+  p(cx - 1, cy - 1, 3, 3, '#d8d8d8');
+  if (knobby) for (let k = 0; k < 14; k++) { const a = k / 14 * Math.PI * 2 + (frame ? 0.22 : 0); p(Math.round(cx + Math.cos(a) * (r + 0.5)), Math.round(cy + Math.sin(a) * (r + 0.5)), 1, 1, '#3a3a3a'); }
+}
+// A motorcycle facing right; sprite 56x56, wheels touch y=54.
+function moto(p, c, frame) {
+  // rear fender + tail light
+  ln(p, 3, 39, 16, 36, c.fender, 2); p(2, 39, 2, 5, c.fender); p(1, 39, 2, 2, '#ff2a2a');
+  ln(p, 12, 46, 24, 43, '#1c1c1c', 2);              // swingarm
+  ln(p, 14, 37, 16, 45, '#9a9a9a');                 // shock
+  wheel(p, 12, 46, frame, c.knobby);
+  wheel(p, 44, 46, frame, c.knobby);
+  ln(p, 16, 36, 34, 31, '#1a1a1a', 2);              // frame top
+  ln(p, 34, 31, 30, 45, '#1a1a1a', 2);              // down tube
+  // engine
+  p(19, 39, 13, 7, c.engine); p(24, 32, 7, 8, c.engine);
+  for (let i = 0; i < 4; i++) p(23, 33 + i * 2, 9, 1, c.engineD);
+  p(20, 40, 4, 4, c.chrome); p(28, 44, 3, 2, c.engineD);
+  // exhaust
+  if (c.highPipe) { ln(p, 28, 40, 9, 34, c.chrome, 2); p(4, 33, 7, 3, c.chrome); }
+  else {
+    ln(p, 28, 46, 8, 46, c.chrome, 2); p(2, 45, 8, 3, c.chrome); p(2, 45, 1, 3, '#555');
+    if (c.twin) { ln(p, 28, 44, 10, 43, c.chrome, 2); p(3, 42, 8, 3, c.chrome); }
+  }
+  p(15, 35, 5, 6, c.tankD);                         // side box
+  // seat
+  if (c.cafe) { p(9, 31, 13, 3, c.seat); p(7, 28, 4, 4, c.tank); }
+  else if (c.classic) { p(12, 32, 10, 3, c.seat); p(13, 35, 1, 2, '#888'); p(19, 35, 1, 2, '#888'); p(5, 34, 7, 2, c.seat); }
+  else { p(8, 32, 14, 3, c.seat); p(9, 31, 11, 1, c.seat); }
+  // tank
+  if (c.sporty) { p(21, 27, 14, 7, c.tank); p(20, 29, 2, 4, c.tank); p(24, 28, 8, 1, c.tankHi); p(22, 33, 12, 1, c.tankD); }
+  else { p(21, 28, 13, 6, c.tank); p(22, 27, 10, 1, c.tank); p(20, 30, 1, 3, c.tank); p(24, 29, 6, 1, c.tankHi); p(22, 33, 11, 1, c.tankD); }
+  if (c.stripe) p(21, 30, 13, 1, c.stripe);
+  if (c.badge) { p(26, 30, 4, 2, c.badge); p(21, 29, 1, 4, c.badge); }
+  // fork
+  ln(p, 36, 27, 43, 46, '#bdbdbd', 2);
+  // front fender
+  if (c.highFender) { p(37, 33, 11, 2, c.fender); p(47, 34, 2, 2, c.fender); }
+  else if (!c.sporty) { ln(p, 37, 37, 49, 37, c.fender, 2); p(49, 38, 2, 3, c.fender); }
+  else { ln(p, 39, 37, 48, 37, c.fender, 1); }
+  // headlamp
+  disc(p, 40, 26, 3, '#1c1c1c'); disc(p, 41, 26, 2, c.lamp); p(42, 25, 1, 1, '#fff');
+  // bars + mirror
+  if (c.cafe) { p(33, 27, 5, 1, '#222'); }
+  else { ln(p, 35, 27, 33, 22, '#222'); p(30, 22, 4, 1, '#222'); ln(p, 34, 22, 35, 17, '#666'); p(34, 16, 3, 2, '#bbb'); }
+}
+function enemyRider(p, c, frame) {
+  p(12, 28, 11, 5, c.pants); p(21, 30, 4, 8, c.pants); p(20, 37, 7, 2, '#111');           // legs
+  p(12, 15, 10, 14, c.jacket); p(13, 14, 8, 1, c.jacket); p(12, 20, 10, 1, c.jacketD);   // torso
+  p(5, 17, 9, 4, c.jacket); p(2, 17, 3, 4, c.skin);                                       // gun arm (pointing back)
+  p(0, 16, 5, 2, '#333'); p(3, 18, 2, 3, '#1a1a1a');                                       // pistol
+  ln(p, 20, 18, 30, 22, c.jacketD, 3);                                                    // arm to bar
+  disc(p, 18, 9, 5, c.helmet); p(20, 7, 5, 4, c.visor || '#111'); p(23, 7, 1, 1, '#9fd8ff'); p(13, 10, 2, 2, '#000');
+  if (frame) p(10, 22, 2, 2, c.jacketD);
+}
+function playerRider(p, frame) {
+  const S = '#c98a52', SD = '#9a6034', V = '#141414', RED = '#cc1e1e';
+  if (frame) { p(7, 3, 8, 2, RED); p(3, 4, 5, 2, RED); } else { p(7, 4, 8, 2, RED); p(2, 2, 6, 2, RED); }  // bandana tails
+  ln(p, 22, 19, 30, 22, SD, 3); p(29, 21, 3, 3, SD);                       // rear arm to bar
+  p(11, 28, 12, 6, '#2c4f8f'); p(12, 28, 10, 1, '#4470c0');                 // jeans
+  p(21, 31, 5, 7, '#2c4f8f'); p(20, 37, 8, 3, '#4a2b14');                   // shin + boot
+  p(10, 14, 14, 15, V); p(9, 16, 1, 9, V);                                  // vest
+  p(19, 15, 4, 12, S); p(20, 18, 2, 1, SD); p(20, 21, 2, 1, SD); p(20, 24, 2, 1, SD); // chest/abs
+  p(18, 12, 8, 6, S); p(19, 11, 6, 1, S);                                   // shoulder
+  p(25, 12, 8, 6, S); p(26, 11, 5, 1, S); p(27, 17, 5, 1, SD);              // bicep
+  p(33, 13, 8, 4, S); p(33, 16, 8, 1, SD);                                  // forearm
+  p(40, 12, 4, 5, S);                                                       // fist
+  p(41, 10, 10, 3, '#2a2a2a'); p(42, 9, 7, 1, '#5a5a5a'); p(43, 13, 3, 4, '#1a1a1a'); p(50, 10, 1, 2, '#888'); // pistol
+  p(17, 9, 5, 4, S);                                                        // neck
+  p(15, 0, 10, 10, S); p(25, 4, 1, 3, S);                                   // head + nose
+  p(15, 0, 10, 1, '#1a1008'); p(14, 1, 2, 6, '#1a1008');                    // hair
+  p(14, 1, 11, 2, RED);                                                     // bandana
+  p(19, 4, 7, 2, '#080808'); p(24, 4, 1, 1, '#7fd4ff');                     // aviators
+  p(17, 7, 8, 3, '#7a4d2a'); p(21, 8, 3, 1, '#4a1a10');                     // stubble + mouth
+  p(15, 4, 1, 2, SD);                                                       // ear
+}
+function bossRider(p, frame) {
+  const S = '#b87a48', SD = '#8a5530';
+  p(10, 28, 13, 6, '#222'); p(21, 30, 5, 8, '#222'); p(20, 37, 8, 2, '#000');          // legs
+  p(8, 12, 16, 17, '#3a2416'); p(7, 14, 1, 12, '#3a2416'); p(15, 13, 2, 14, '#5a3a22'); // leather vest
+  p(17, 13, 6, 14, S);                                                                // chest
+  p(5, 12, 7, 6, S); p(0, 14, 6, 4, S);                                               // big arm back
+  p(-0, 11, 1, 1, S);
+  p(0, 12, 2, 2, '#222');
+  ln(p, 22, 17, 30, 22, SD, 4);                                                       // arm to bar
+  p(14, 7, 7, 5, S);                                                                  // neck
+  p(13, -0, 11, 10, S); p(24, 4, 1, 3, S);                                            // head
+  p(12, 0, 12, 2, '#111'); p(10, 1, 4, 2, '#111');                                    // black bandana
+  p(17, 3, 7, 2, '#000');                                                             // shades
+  p(14, 6, 11, 7, '#3a2a1a'); p(16, 11, 7, 3, '#3a2a1a');                             // big beard
+  p(20, 7, 3, 1, '#200');
+}
+function shotgun(p) { p(0, 14, 14, 3, '#3a2a1a'); p(-0, 13, 10, 2, '#555'); }
+
+const BIKES = {
+  player: { tank:'#8c1212', tankHi:'#e05050', tankD:'#560909', badge:'#e8c040', fender:'#8c1212', engine:'#9a9a9a', engineD:'#606060', chrome:'#e0e0e0', seat:'#3a2414', lamp:'#fff3b0', classic:true },
+  hness:  { tank:'#c0161e', tankHi:'#ff6a6a', tankD:'#700a0e', stripe:'#eeeeee', fender:'#151515', engine:'#4a4a4a', engineD:'#2e2e2e', chrome:'#c8c8c8', seat:'#1a1a1a', lamp:'#fff3b0', helmet:'#d01818', jacket:'#2b2b2b', jacketD:'#1a1a1a', pants:'#1f2a44', skin:'#c48a5a' },
+  rs:     { tank:'#e01c1c', tankHi:'#ff8080', tankD:'#7a0b0b', stripe:'#f5f5f5', fender:'#111', engine:'#333', engineD:'#222', chrome:'#999', seat:'#3a2a1a', lamp:'#ffffff', helmet:'#f0f0f0', jacket:'#7a1010', jacketD:'#4a0808', pants:'#222', skin:'#c48a5a', sporty:true },
+  ronin:  { tank:'#6a6f78', tankHi:'#a4aab4', tankD:'#3a3e44', stripe:'#ff7a00', fender:'#222', engine:'#2a2a2a', engineD:'#1a1a1a', chrome:'#777', seat:'#5a3a22', lamp:'#cfe8ff', helmet:'#ff7a00', jacket:'#3d4a2a', jacketD:'#28311b', pants:'#2b2b2b', skin:'#b07a4a', knobby:true },
+  jawa:   { tank:'#5e0f1c', tankHi:'#a43a4a', tankD:'#36070f', stripe:'#e0e0e0', fender:'#5e0f1c', engine:'#b0b0b0', engineD:'#707070', chrome:'#f0f0f0', seat:'#1a1a1a', lamp:'#fff3b0', twin:true, classic:true, helmet:'#111', jacket:'#4a2a14', jacketD:'#2e1a0c', pants:'#1c1c1c', skin:'#c48a5a' },
+  yezdi:  { tank:'#3c6a22', tankHi:'#7ab04a', tankD:'#1f3a12', stripe:'#e0c040', fender:'#222', engine:'#3a3a3a', engineD:'#222', chrome:'#888', seat:'#2a2a2a', lamp:'#ffffff', knobby:true, highFender:true, highPipe:true, helmet:'#e0c050', jacket:'#6a4a2a', jacketD:'#3e2a16', pants:'#3a3a2a', skin:'#a8703f' },
+  speed400:{ tank:'#c41e3a', tankHi:'#ff7a8a', tankD:'#6e0f20', stripe:'#f0f0f0', fender:'#111', engine:'#2a2a2a', engineD:'#151515', chrome:'#bdbdbd', seat:'#151515', lamp:'#e8f4ff', sporty:true, helmet:'#111', visor:'#e0b030', jacket:'#111', jacketD:'#000', pants:'#111', skin:'#c48a5a' },
+  gt650:  { tank:'#1146a8', tankHi:'#5a8ae0', tankD:'#08245a', stripe:'#f0f0f0', fender:'#1146a8', engine:'#a0a0a0', engineD:'#666', chrome:'#e8e8e8', seat:'#2a1a10', lamp:'#fff3b0', cafe:true, twin:true, helmet:'#f0f0f0', jacket:'#2a2a2a', jacketD:'#151515', pants:'#2a3a5a', skin:'#c48a5a' },
+  x440:   { tank:'#ff6a00', tankHi:'#ffb060', tankD:'#8a3800', stripe:'#111', fender:'#111', engine:'#2a2a2a', engineD:'#111', chrome:'#d0d0d0', seat:'#111', lamp:'#fff3b0', twin:true },
+};
+const SPR = {};
+function buildSprites() {
+  for (const k in BIKES) {
+    const c = BIKES[k];
+    SPR[k] = [0, 1].map(f => sprite(56, 56, p => {
+      moto(p, c, f);
+      if (k === 'player') playerRider(p, f);
+      else if (k === 'x440') { bossRider(p, f); shotgun(p); }
+      else enemyRider(p, c, f);
+    }));
+    SPR[k].white = whiteOf(SPR[k][0]);
+  }
+  SPR.auto = [0, 1].map(f => sprite(46, 38, p => {
+    p(7, 3, 30, 4, '#f2c21a'); p(6, 6, 2, 16, '#151515'); p(34, 6, 2, 10, '#151515');   // roof + frame
+    p(8, 7, 26, 1, '#0a0a0a');
+    p(16, 10, 8, 8, '#2a2a2a'); disc(p, 20, 11, 2, '#3a2a1a');                         // passenger
+    disc(p, 31, 10, 2, '#4a2a1a'); p(29, 13, 5, 6, '#e8e0c0');                         // driver in khaki
+    p(5, 20, 32, 10, '#1e7a2e'); p(36, 13, 7, 17, '#1e7a2e'); p(41, 16, 3, 3, '#fff3b0'); // body + nose
+    p(5, 20, 32, 1, '#3aa84a'); p(8, 24, 26, 1, '#f2c21a');
+    p(36, 9, 2, 5, '#151515'); p(38, 12, 5, 1, '#151515');                             // windscreen
+    wheel(p, 11, 32, f, false, 5); wheel(p, 38, 32, f, false, 5);
+  }));
+  SPR.truck = [0, 1].map(f => sprite(104, 58, p => {
+    p(2, 6, 66, 38, '#d6a417'); p(2, 6, 66, 3, '#c81e1e'); p(2, 41, 66, 3, '#1a5ac8');   // cargo box
+    for (let i = 0; i < 11; i++) p(4 + i * 6, 10, 2, 2, pick(['#c81e1e', '#1a8a3a', '#1a5ac8', '#fff']));
+    p(4, 36, 62, 2, '#8a2a10');
+    p(70, 16, 28, 30, '#e86a10'); p(72, 12, 22, 5, '#e86a10'); p(70, 16, 28, 2, '#1a5ac8');  // cab
+    p(86, 19, 10, 10, '#8fd0ff'); p(86, 19, 10, 1, '#fff'); p(98, 34, 4, 6, '#ccc');        // window, bumper
+    p(72, 30, 12, 2, '#fff'); p(99, 28, 3, 3, '#fff3b0');
+    p(4, 44, 96, 4, '#2a2a2a');
+    wheel(p, 16, 50, f, false, 7); wheel(p, 34, 50, f, false, 7); wheel(p, 86, 50, f, false, 7);
+    p(0, 46, 8, 3, '#111'); p(0, 49, 1, 8, '#111');                                         // mudflap
+  }));
+  SPR.cow = [0, 1].map(f => sprite(36, 26, p => {
+    p(5, 7, 21, 10, '#eeeeee'); p(17, 4, 6, 4, '#eeeeee');                 // body + hump
+    p(8, 8, 5, 4, '#222'); p(18, 11, 4, 4, '#222');                        // patches
+    p(25, 5, 8, 7, '#eeeeee'); p(30, 9, 4, 3, '#e8a0a0'); p(28, 7, 1, 1, '#000'); // head
+    p(26, 2, 1, 3, '#d8c090'); p(31, 2, 1, 3, '#d8c090');                  // horns
+    p(25, 5, 2, 2, '#ccc');
+    p(3, 8, 2, 8, '#ddd'); p(2, 15, 2, 2, '#222');                          // tail
+    const o = f ? 1 : 0;
+    p(7 + o, 17, 2, 7, '#ddd'); p(11 - o, 17, 2, 7, '#ddd'); p(19 + o, 17, 2, 7, '#ddd'); p(23 - o, 17, 2, 7, '#ddd');
+    p(7 + o, 23, 2, 2, '#222'); p(11 - o, 23, 2, 2, '#222'); p(19 + o, 23, 2, 2, '#222'); p(23 - o, 23, 2, 2, '#222');
+  }));
+}
+
+// ---------- BACKGROUND LAYERS ----------
+let SKY, FAR, MID, ROADTEX;
+function genLayers() {
+  SKY = makeCanvas(960, 360); { const g = SKY.getContext('2d'); g.scale(2, 2);
+    const bands = [['#0b0518',30],['#150a2c',22],['#22103e',20],['#361448',18],['#4e1850',16],['#6c1f55',14],['#8f2a55',13],['#b43a50',12],['#d45444',12],['#ea7838',11],['#f5a03a',12]];
+    let y = 0; for (const [c, h] of bands) { g.fillStyle = c; g.fillRect(0, y, 480, h); y += h; }
+    for (let i = 0; i < 50; i++) { g.fillStyle = Math.random() < .3 ? '#fff' : '#9a8acb'; g.fillRect(ri(0, 479), ri(0, 70), 1, 1); }
+    // retro sun
+    const cx = 352, cy = 150, r = 44;
+    for (let yy = -r; yy <= r; yy++) {
+      const w = Math.floor(Math.sqrt(r * r - yy * yy));
+      const tt = (yy + r) / (2 * r);
+      g.fillStyle = tt < .35 ? '#ffe46a' : tt < .6 ? '#ffb43a' : tt < .8 ? '#ff7a2a' : '#ff4a3a';
+      const gap = yy > 0 && (yy % 8 < Math.min(4, 1 + yy / 12));
+      if (!gap) g.fillRect(cx - w, cy + yy, w * 2, 1);
+    }
+  }
+  FAR = makeCanvas(1920, 360); { const g = FAR.getContext('2d'); g.scale(2, 2);
+    let x = 0; while (x < 920) {
+      const w = ri(18, 46), h = ri(30, 100);
+      g.fillStyle = '#26143a'; g.fillRect(x, 172 - h, w, h + 8);
+      if (Math.random() < .3) { g.fillRect(x + w / 2, 172 - h - 10, 1, 10); g.fillStyle = '#ff3a3a'; g.fillRect(x + w / 2, 172 - h - 11, 1, 1); }
+      for (let wy = 172 - h + 4; wy < 168; wy += 6) for (let wx = x + 3; wx < x + w - 3; wx += 5)
+        if (Math.random() < .28) { g.fillStyle = pick(['#ffcf6b', '#ffcf6b', '#ffe9a8', '#6bd3ff']); g.fillRect(wx, wy, 2, 3); }
+      x += w + ri(0, 5);
+    }
+  }
+  MID = makeCanvas(1920, 360); { const g = MID.getContext('2d'); g.scale(2, 2);
+    const boards = [['CHAI RS 10', '#c81e1e', '#ffe46a'], ['PETROL RS 106/L', '#1a5ac8', '#fff'], ['HORN OK PLEASE', '#f2c21a', '#c81e1e'],
+                    ['BULLET SERVICE', '#111', '#ffb43a'], ['THUMP THUMP', '#2a8a3a', '#fff'], ['DHABA 2 KM', '#8a1a5a', '#ffe46a']];
+    let x = 10, bi = 0;
+    while (x < 900) {
+      const r = Math.random();
+      if (r < .3) { // palm
+        g.fillStyle = '#140a1e';
+        for (let i = 0; i < 46; i++) g.fillRect(x + Math.round(Math.sin(i / 14) * 4), 172 - i, 3, 1);
+        const tx = x + Math.round(Math.sin(46 / 14) * 4) + 1, ty = 126;
+        for (const [dx, dy] of [[-1, 0], [1, 0], [-.7, .5], [.7, .5], [-.4, -.4], [.4, -.4]])
+          for (let i = 0; i < 16; i++) g.fillRect(tx + dx * i, ty + dy * i + (i * i) / 30, 2, 2);
+        x += ri(30, 50);
+      } else if (r < .62) { // billboard
+        const [t, bg, fg] = boards[bi++ % boards.length], bw = 70;
+        g.fillStyle = '#140a1e'; g.fillRect(x + 12, 132, 3, 42); g.fillRect(x + bw - 15, 132, 3, 42);
+        g.fillStyle = '#0a0510'; g.fillRect(x - 2, 108, bw + 4, 26);
+        g.fillStyle = bg; g.fillRect(x, 110, bw, 22);
+        g.fillStyle = 'rgba(255,240,180,.25)'; g.fillRect(x, 110, bw, 3);
+        g.font = '5px ' + FONT; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = fg;
+        const words = t.split(' '); if (t.length > 11) { const m = Math.ceil(words.length / 2);
+          g.fillText(words.slice(0, m).join(' '), x + bw / 2, 117); g.fillText(words.slice(m).join(' '), x + bw / 2, 125); }
+        else g.fillText(t, x + bw / 2, 121);
+        x += bw + ri(20, 40);
+      } else { // low shop
+        const w = ri(36, 60), h = ri(24, 44);
+        g.fillStyle = '#1b0f27'; g.fillRect(x, 172 - h, w, h);
+        g.fillStyle = '#2a1a38'; for (let yy = 172 - h + 14; yy < 172; yy += 2) g.fillRect(x + 4, yy, w - 8, 1);
+        g.fillStyle = pick(['#ff5a8a', '#5affc8', '#ffd24a']); g.fillRect(x + 4, 172 - h + 4, w - 8, 6);
+        x += w + ri(10, 30);
+      }
+    }
+    // electric poles + wires
+    g.strokeStyle = '#0a0510'; g.lineWidth = 0.6;
+    for (let px = 0; px < 960; px += 120) {
+      g.fillStyle = '#0a0510'; g.fillRect(px, 96, 2, 80); g.fillRect(px - 6, 98, 14, 2);
+      g.beginPath(); g.moveTo(px - 5, 99); g.quadraticCurveTo(px + 55, 112, px + 115, 99); g.stroke();
+      g.beginPath(); g.moveTo(px + 7, 99); g.quadraticCurveTo(px + 67, 115, px + 127, 99); g.stroke();
+    }
+  }
+  ROADTEX = makeCanvas(960, 168); { const g = ROADTEX.getContext('2d'); g.scale(2, 2);
+    g.fillStyle = '#33303c'; g.fillRect(0, 0, 480, 84);
+    for (let i = 0; i < 900; i++) { g.fillStyle = pick(['#2a2732', '#3c3946', '#2e2b37', '#403c4a']); g.fillRect(ri(0, 479), ri(0, 83), ri(1, 2), 1); }
+    for (let i = 0; i < 6; i++) { g.fillStyle = '#2a2832'; const x = ri(0, 440); g.fillRect(x, ri(5, 78), ri(20, 40), 1); }
+  }
+}
+
+// ---------- GAME STATE ----------
+let state = 'loading', G = null, hiScore = +(localStorage.getItem('thumperHi') || 0), titleT = 0;
+const EDEF = {
+  hness:   { name: "HONDA H'NESS CB350", hp: 2, coins: 40, fire: [1.6, 2.4], laneT: [2.5, 4], life: [10, 14] },
+  ronin:   { name: 'TVS RONIN', hp: 2, coins: 45, fire: [1.8, 2.6], laneT: [0.9, 1.6], life: [9, 13] },
+  rs:      { name: 'HONDA CB350RS', hp: 3, coins: 50, fire: [1.6, 2.4], laneT: [2, 3.5], life: [8, 12] },
+  jawa:    { name: 'JAWA 42', hp: 6, coins: 70, fire: [2.4, 3.0], laneT: [3, 5], life: [13, 17], burst: 3, drops: 2 },
+  yezdi:   { name: 'YEZDI SCRAMBLER', hp: 3, coins: 55, fire: [2.2, 3.0], laneT: [2, 3.5], life: [10, 14], lob: true },
+  speed400:{ name: 'TRIUMPH SPEED 400', hp: 4, coins: 80, fire: [1.0, 1.5], laneT: [1.1, 1.8], life: [9, 12], burst: 2 },
+  gt650:   { name: 'CONTINENTAL GT 650', hp: 2, coins: 45, fire: [1.8, 2.8], laneT: [99, 99], life: [9, 11] },
+};
+const GUNS = ['', 'PISTOL', 'DOUBLE BARREL', 'UZI SMG'];
+const MECH_LINES = [
+  '"Bhai, chain is crying. Engine is crying. You are also crying?"',
+  '"One chai, one service. Bike will thump like new."',
+  '"Who is shooting at a Classic?! No respect these days."',
+  '"Petrol is 106 per litre. For you? Also 106."',
+];
+
+function newGame() {
+  return {
+    dist: 0, scroll: 0, score: 0, kills: 0, shots: 0, hits: 0, cowHits: 0, lives: 3, time: 0,
+    combo: 0, lastKill: -9, shake: 0,
+    player: { x: 95, y: LANES[1], lane: 1, speed: 80, hp: 100, fuel: 9, tank: 13, heat: 0, engine: 100, tyre: 100, chain: 100,
+      armor: false, gun: 1, coins: 0, fireCd: 0, wheelie: 0, wheelieCd: 0, inv: 0, shield: 0, spread: 0, nitro: 0,
+      overheat: 0, dead: 0, wf: 0, thump: 0, recoil: 0, bob: 0, lowBeep: 0, clank: 3 },
+    enemies: [], bullets: [], ebullets: [], pickups: [], hazards: [], traffic: [], bottles: [], particles: [], texts: [], signs: [],
+    spawnT: 2.5, hazT: 3, trafT: 5, nextJerry: 1.2, nextBreaker: 0.7, nextCow: 1.3, pitSign: false,
+    pitDone: false, pitT: 0, fadeIn: 0, boss: null, bossStage: 0, warnT: 0, endT: 0, bossJerryT: 18,
+    banner: { text: 'STAGE 1', sub: 'CITY HIGHWAY', t: 3 }, gang1: false, gang2: false, shopSel: 0, shopMsg: '', shopMsgT: 0, mechLine: '',
+  };
+}
+
+// ---------- EFFECTS ----------
+function addP(o) { G.particles.push(Object.assign({ vx: 0, vy: 0, grav: 0, size: 2, life: 0.5, type: 'sq', color: '#fff' }, o, { max: o.life || 0.5 })); }
+function floatText(x, y, s, c = '#fff', size = 5, life = 1) { G.texts.push({ x, y, s, c, size, t: life, max: life }); }
+function explode(x, y, big) {
+  addP({ x, y, type: 'boom', size: big ? 30 : 16, life: big ? 0.6 : 0.4 });
+  for (let i = 0; i < (big ? 30 : 16); i++) {
+    const a = Math.random() * Math.PI * 2, s = rand(40, big ? 200 : 140);
+    addP({ x, y, vx: Math.cos(a) * s - 60, vy: Math.sin(a) * s - 40, grav: 260, life: rand(.3, .8), size: ri(1, 3), color: pick(['#ffe46a', '#ffb43a', '#ff5a2a', '#fff']) });
+  }
+  for (let i = 0; i < (big ? 10 : 5); i++) addP({ x: x + rand(-8, 8), y: y + rand(-8, 8), vx: rand(-80, -30), vy: rand(-30, -10), type: 'smoke', size: rand(4, 8), life: rand(.6, 1.2), color: '#3a3040' });
+  for (let i = 0; i < 4; i++) addP({ x, y, vx: rand(-150, 50), vy: rand(-180, -80), grav: 400, life: 1, size: 3, color: '#1a1a1a' });
+  G.shake = Math.max(G.shake, big ? 7 : 3); sfx('boom', big);
+}
+function spark(x, y, c = '#ffe46a') { for (let i = 0; i < 5; i++) addP({ x, y, vx: rand(-90, 40), vy: rand(-60, 60), life: .2, size: 1, color: c }); }
+
+// ---------- PLAYER ----------
+function fuelRate(P) { return 2.2 + Math.max(0, P.speed - 80) * 0.03 - Math.max(0, 80 - P.speed) * 0.008 + (P.nitro > 0 ? 2.5 : 0); }
+function hurtPlayer(dmg, label) {
+  const P = G.player;
+  if (P.inv > 0 || P.shield > 0 || P.dead > 0) return false;
+  dmg *= P.armor ? 0.65 : 1;
+  P.hp -= dmg; P.inv = 0.7; G.shake = Math.max(G.shake, 4); sfx('hit');
+  if (label) floatText(P.x + 28, P.y - 66, label, '#ff5a5a', 5);
+  for (let i = 0; i < 6; i++) addP({ x: P.x + 28, y: P.y - 30, vx: rand(-60, 60), vy: rand(-80, 0), grav: 200, life: .4, size: 2, color: '#c81e1e' });
+  if (P.hp <= 0) killPlayer();
+  return true;
+}
+function killPlayer() {
+  const P = G.player; P.hp = 0; P.dead = 2; G.lives--;
+  explode(P.x + 28, P.y - 24, true);
+  floatText(P.x + 28, P.y - 70, G.lives > 0 ? 'DOWN! ' + G.lives + ' LEFT' : 'WASTED', '#ff3a3a', 8, 1.8);
+}
+function addFuel(l, label) {
+  const P = G.player, room = P.tank - P.fuel;
+  P.fuel = Math.min(P.tank, P.fuel + l);
+  if (room <= 0.05) { G.score += 100; floatText(P.x + 28, P.y - 62, 'TANK FULL +100', '#ffe46a'); }
+  else floatText(P.x + 28, P.y - 62, label || ('+' + l.toFixed(1) + 'L'), '#7aff7a', 5);
+  sfx('fuel');
+}
+function changeLane(d) {
+  const P = G.player, n = clamp(P.lane + d, 0, 2);
+  if (n !== P.lane) { P.lane = n; }
+}
+function fire() {
+  const P = G.player, mx = P.x + 51, h = 43 + (P.wheelie > 0 ? 8 : 0);
+  const B = (vy, dmg = 1) => G.bullets.push({ x: mx, y: P.y, h, vx: 440, vy, dmg });
+  if (P.gun === 1) { B(0); P.fireCd = 0.26; sfx('shoot'); }
+  else if (P.gun === 2) { B(-22); B(22); B(0); P.fireCd = 0.36; sfx('shotgun'); G.shots += 2; }
+  else { B(rand(-8, 8)); P.fireCd = 0.085; sfx('smg'); }
+  if (P.spread > 0) { B(-75); B(75); }
+  G.shots++; P.recoil = 0.06;
+  addP({ x: mx + 2, y: P.y - h, vx: 0, life: .05, size: 5, type: 'flash', color: '#fff3a0' });
+}
+
+// ---------- ENEMIES ----------
+function spawnEnemy(type, lane, tx, x) {
+  const d = EDEF[type]; lane = lane ?? ri(0, 2);
+  const e = { type, d, x: x ?? W + 20 + rand(0, 30), y: LANES[lane], lane, hp: d.hp, state: 'enter', t: 0, tx: tx ?? rand(260, 420),
+    fireT: rand(...d.fire) * 0.6 + 0.6, laneT: rand(...d.laneT), life: rand(...d.life), flash: 0, wf: Math.random() * 2,
+    burst: 0, burstT: 0, tag: 2, ph: Math.random() * 6 };
+  if (type === 'rs' && Math.random() < 0.6 && G.bossStage === 0) {
+    e.state = 'warn'; e.x = -70; e.lane = G.player.lane; e.y = LANES[e.lane]; sfx('rev');
+  }
+  G.enemies.push(e); return e;
+}
+function spawnGang() {
+  [0, 1, 2].forEach((l, i) => spawnEnemy('gt650', l, 300 + i * 50, W + 20 + i * 30));
+  G.banner = { text: 'CAFE RACER GANG!', sub: '', t: 2 };
+}
+function shootE(e) {
+  G.ebullets.push({ x: e.x + 1, y: e.y, h: 39, vx: -230, vy: 0, dmg: 8 });
+  addP({ x: e.x, y: e.y - 39, life: .05, size: 4, type: 'flash', color: '#ffb43a' }); sfx('eshoot');
+}
+function lobBottle(fx, fy, tx, ty, h0) {
+  G.bottles.push({ x0: fx, y0: fy, x1: tx, y1: ty, t: 0, T: 0.9, h0: h0 || 40 });
+}
+function enemyFire(e) {
+  const P = G.player;
+  if (e.d.lob) lobBottle(e.x + 10, e.y, P.x + rand(30, 90), LANES[P.lane], 40);
+  else if (e.d.burst) { e.burst = e.d.burst; e.burstT = 0; }
+  else shootE(e);
+}
+function damageEnemy(e, dmg) {
+  e.hp -= dmg; e.flash = 0.08; G.hits++; sfx('tick');
+  if (e.hp <= 0 && !e.dead) killEnemy(e);
+}
+function killEnemy(e) {
+  e.dead = true; G.kills++;
+  explode(e.x + 28, e.y - 22, false);
+  G.combo = (G.time - G.lastKill < 2.2) ? G.combo + 1 : 1; G.lastKill = G.time;
+  G.player.coins += e.d.coins; G.score += e.d.coins * 10 * G.combo;
+  floatText(e.x + 28, e.y - 60, '+RS' + e.d.coins, '#ffe46a');
+  if (G.combo > 1) floatText(e.x + 28, e.y - 70, 'COMBO x' + G.combo, '#ff7aff', 6);
+  for (let i = 0; i < (e.d.drops || 1); i++) G.pickups.push({ type: 'can', x: e.x + 20 + i * 16, y: e.y, t: Math.random() * 3 });
+  if (Math.random() < 0.13) G.pickups.push({ type: pick(['wrench', 'shield', 'spread', 'nitro', 'spread']), x: e.x + 44, y: LANES[ri(0, 2)], t: 0 });
+}
+function updateEnemies(dt) {
+  const P = G.player;
+  for (const e of G.enemies) {
+    e.t += dt; e.flash -= dt; e.tag -= dt; e.wf += dt * (8 + P.speed / 10);
+    e.y += clamp(LANES[e.lane] - e.y, -110 * dt, 110 * dt);
+    if (e.state === 'warn') { if (e.t > 0.9) e.state = 'ram'; continue; }
+    if (e.state === 'ram') {
+      e.x += 300 * dt;
+      if (!e.rammed && P.dead <= 0 && Math.abs(e.y - P.y) < 12 && e.x + 48 > P.x + 10 && e.x + 6 < P.x + 46) { e.rammed = true; hurtPlayer(18, 'RAMMED!'); }
+      if (e.x > P.x + 90) { e.state = 'fight'; e.tx = clamp(e.x + rand(60, 160), 260, 420); }
+      continue;
+    }
+    if (e.state === 'enter') { e.x += clamp(e.tx - e.x, -150 * dt, 150 * dt); if (Math.abs(e.x - e.tx) < 2) e.state = 'fight'; }
+    else if (e.state === 'fight') {
+      e.x += clamp(e.tx + Math.sin(e.t * 1.4 + e.ph) * 12 - e.x, -90 * dt, 90 * dt);
+      e.laneT -= dt;
+      if (e.laneT <= 0) { e.laneT = rand(...e.d.laneT); e.lane = Math.random() < 0.55 ? P.lane : clamp(e.lane + pick([-1, 1]), 0, 2); }
+      e.life -= dt; if (e.life <= 0) e.state = 'leave';
+    } else if (e.state === 'leave') e.x += 160 * dt;
+    if (e.state !== 'leave' && e.x < W - 30 && P.dead <= 0 && G.pitT <= 0) {
+      e.fireT -= dt; if (e.fireT <= 0) { e.fireT = rand(...e.d.fire); enemyFire(e); }
+    }
+    if (e.burst > 0) { e.burstT -= dt; if (e.burstT <= 0) { e.burst--; e.burstT = 0.13; shootE(e); } }
+  }
+  G.enemies = G.enemies.filter(e => !e.dead && e.x < W + 90);
+}
+
+// ---------- BOSS ----------
+function spawnBoss() {
+  G.boss = { x: W + 100, y: LANES[1], lane: 1, hp: 110, max: 110, state: 'enter', t: 0, tx: 340, flash: 0, wf: 0, patT: 1.5, laneT: 1.5, st: 0, sub: 0, phase: 0 };
+  G.banner = { text: 'HARLEY X440', sub: 'GANG LEADER', t: 2.5 };
+}
+function updateBoss(dt) {
+  const B = G.boss, P = G.player; if (!B) return;
+  B.t += dt; B.flash -= dt; B.wf += dt * 14;
+  B.y += clamp(LANES[B.lane] - B.y, -120 * dt, 120 * dt);
+  if (B.state === 'dying') return;
+  if (B.state === 'enter') { B.x += clamp(B.tx - B.x, -120 * dt, 120 * dt); if (Math.abs(B.x - B.tx) < 2) { B.state = 'idle'; B.patT = 1.2; } return; }
+  const enr = B.hp < B.max * 0.5;
+  if (enr && !B.enraged) { B.enraged = true; floatText(B.x + 42, B.y - 92, 'ENRAGED!', '#ff3a3a', 8, 1.5); sfx('rev'); }
+  if (B.state === 'idle') {
+    B.x += clamp(B.tx + Math.sin(B.t * 1.2) * 16 - B.x, -90 * dt, 90 * dt);
+    B.laneT -= dt; if (B.laneT <= 0) { B.laneT = rand(1, 2); B.lane = Math.random() < .5 ? P.lane : ri(0, 2); }
+    B.patT -= dt;
+    if (B.patT <= 0) {
+      B.state = pick(enr ? ['volley', 'charge', 'bottles', 'summon', 'volley', 'charge'] : ['volley', 'charge', 'bottles', 'summon', 'volley']);
+      if (B.state === 'summon' && G.enemies.length >= 2) B.state = 'volley';
+      B.sub = 0; B.st = 0; B.phase = 0;
+    }
+  } else if (B.state === 'volley') {
+    B.st -= dt;
+    if (B.st <= 0) {
+      B.st = enr ? 0.5 : 0.7; B.sub++;
+      const skip = ri(0, 2), time = Math.max(0.4, (B.x - P.x - 20) / 220);
+      for (let i = 0; i < 3; i++) if (i !== skip) G.ebullets.push({ x: B.x + 2, y: B.y, h: 52, vx: -220, vy: (LANES[i] - B.y) / time, dmg: 12, big: true });
+      addP({ x: B.x, y: B.y - 52, life: .08, size: 8, type: 'flash', color: '#ffb43a' }); sfx('shotgun');
+      if (B.sub >= (enr ? 4 : 3)) { B.state = 'idle'; B.patT = enr ? 0.8 : 1.4; }
+    }
+  } else if (B.state === 'charge') {
+    if (B.phase === 0) { B.lane = P.lane; B.st += dt; if (B.st > (enr ? 0.7 : 1.0)) { B.phase = 1; sfx('rev'); B.hitP = false; } }
+    else if (B.phase === 1) {
+      B.x -= (enr ? 440 : 380) * dt;
+      if (!B.hitP && P.dead <= 0 && Math.abs(B.y - P.y) < 14 && B.x + 78 > P.x + 10 && B.x + 8 < P.x + 46) { B.hitP = true; hurtPlayer(25, 'SMASHED!'); }
+      if (B.x < -90) B.phase = 2;
+    } else { B.x += 230 * dt; if (B.x >= B.tx) { B.state = 'idle'; B.patT = enr ? 0.8 : 1.4; } }
+  } else if (B.state === 'bottles') {
+    B.st -= dt;
+    if (B.st <= 0) {
+      B.st = 0.3; B.sub++;
+      const lanes = [0, 1, 2].filter(l => l !== B.skipL); if (B.sub === 1) B.skipL = ri(0, 2);
+      const l = [0, 1, 2].filter(l => l !== B.skipL)[(B.sub - 1) % 2];
+      lobBottle(B.x + 20, B.y, P.x + rand(60, 120), LANES[l], 60);
+      if (B.sub >= (enr ? 4 : 2)) { B.state = 'idle'; B.patT = 1.2; }
+    }
+  } else if (B.state === 'summon') {
+    floatText(B.x + 42, B.y - 94, '"GET HIM, BOYS!"', '#ffe46a', 5, 1.6);
+    spawnEnemy('hness', 0, 270); spawnEnemy(enr ? 'speed400' : 'hness', 2, 290);
+    B.state = 'idle'; B.patT = 2;
+  }
+}
+function damageBoss(dmg) {
+  const B = G.boss; if (!B || B.state === 'dying' || B.state === 'enter') return;
+  B.hp -= dmg; B.flash = 0.035; G.hits++; sfx('tick');
+  if (B.hp <= 0) {
+    B.state = 'dying'; G.bossStage = 3; G.endT = 3.2;
+    G.score += 20000; G.player.coins += 500;
+    for (const e of G.enemies) if (!e.dead) killEnemy(e);
+    G.ebullets = []; G.bottles = [];
+    floatText(B.x + 42, B.y - 90, 'BOSS DOWN! +20000', '#ffe46a', 8, 2.5);
+  }
+}
+
+// ---------- SPAWNING ----------
+function spawning(dt) {
+  if (G.bossStage > 0 || G.pitT > 0) {
+    if (G.bossStage === 2) { G.bossJerryT -= dt; if (G.bossJerryT <= 0) { G.bossJerryT = rand(14, 20); G.pickups.push({ type: 'jerry', x: W + 20, y: LANES[ri(0, 2)], t: 0 }); } }
+    return;
+  }
+  const d = G.dist, nearPit = !G.pitDone && d > 2.8, P = G.player;
+  G.spawnT -= dt;
+  if (G.spawnT <= 0 && !nearPit) {
+    const max = d < 1 ? 2 : d < 3 ? 3 : d < 4.5 ? 4 : 5;
+    const alive = G.enemies.filter(e => e.state !== 'leave').length;
+    if (alive < max) {
+      if (G.pitDone && !G.gang1 && d > 4.0 && alive <= 1) { G.gang1 = true; spawnGang(); }
+      else if (G.pitDone && !G.gang2 && d > 5.3 && alive <= 1) { G.gang2 = true; spawnGang(); }
+      else {
+        const pool = ['hness', 'hness'];
+        if (d > 0.5) pool.push('ronin'); if (d > 1.1) pool.push('rs'); if (d > 1.7) pool.push('jawa'); if (d > 2.2) pool.push('yezdi');
+        if (G.pitDone) pool.push('speed400', 'speed400', 'rs', 'yezdi', 'jawa', 'ronin');
+        spawnEnemy(pick(pool));
+      }
+    }
+    G.spawnT = rand(1.0, 2.2) * (d < 1 ? 1.4 : 1);
+  }
+  G.hazT -= dt;
+  if (G.hazT <= 0) { G.hazT = rand(1.8, 3.4); if (!nearPit) G.hazards.push({ type: d > 1 && Math.random() < .3 ? 'oil' : 'hole', x: W + 20, y: LANES[ri(0, 2)] }); }
+  if (d >= G.nextBreaker && !nearPit) { G.nextBreaker += rand(0.8, 1.3); G.signs.push({ type: 'bump', x: W + 10 }); G.hazards.push({ type: 'breaker', x: W + 300 }); }
+  G.trafT -= dt;
+  if (G.trafT <= 0) {
+    G.trafT = rand(4, 8);
+    if (d > 0.3 && !nearPit) { const tr = Math.random() < .7 ? 'auto' : 'truck'; G.traffic.push({ type: tr, x: W + 20, y: LANES[ri(0, 2)], spd: tr === 'auto' ? rand(30, 42) : rand(25, 34), wf: 0 }); }
+  }
+  if (d >= G.nextCow && !nearPit) { G.nextCow += rand(0.9, 1.5); G.traffic.push({ type: 'cow', x: W + 20, y: 184, vy: rand(9, 14), wf: 0 }); }
+  if (d >= G.nextJerry && !nearPit) { G.nextJerry += rand(1.1, 1.6); G.pickups.push({ type: 'jerry', x: W + 20, y: LANES[ri(0, 2)], t: 0 }); }
+  if (!G.pitDone && !G.pitSign && d > 2.6) { G.pitSign = true; G.signs.push({ type: 'pit', x: W + 10 }); }
+}
+
+// ---------- MAIN UPDATE ----------
+function updatePlay(dt) {
+  const P = G.player; G.time += dt;
+  if (hit('KeyP', 'Escape')) { state = 'pause'; return; }
+  // --- controls ---
+  if (P.dead <= 0 && G.pitT <= 0) {
+    if (hit('ArrowUp', 'KeyW')) changeLane(-1);
+    if (hit('ArrowDown', 'KeyS')) changeLane(1);
+    if (hit('ShiftLeft', 'ShiftRight', 'KeyK') && P.wheelieCd <= 0) { P.wheelie = 0.75; P.wheelieCd = 1.3; sfx('rev'); }
+    P.fireCd -= dt;
+    if ((keys.Space || keys.KeyJ) && P.fireCd <= 0 && G.bossStage !== 3) fire();
+  }
+  let target = 80;
+  const top = 120 * (P.engine < 40 ? 0.85 : 1);
+  if (G.pitT > 0) target = 30;
+  else if (keys.ArrowRight || keys.KeyD) target = top;
+  else if (keys.ArrowLeft || keys.KeyA) target = 45;
+  if (P.nitro > 0) target = 165;
+  if (P.overheat > 0) target = Math.min(target, 55);
+  if (P.fuel <= 0) target = 0;
+  const accel = P.fuel <= 0 ? 16 : (target > P.speed ? 45 * (P.chain < 40 ? 0.55 : 1) : 80);
+  P.speed += clamp(target - P.speed, -accel * dt, accel * dt);
+  const sp = P.speed * 3.2;
+  G.scroll += sp * dt;
+  const km = P.speed * dt * KM_PER;
+  if (G.bossStage === 0) { G.dist += km; if (!G.pitDone) G.dist = Math.min(G.dist, PIT_KM); G.dist = Math.min(G.dist, BOSS_KM); }
+  // fuel
+  if (P.fuel > 0) {
+    P.fuel = Math.max(0, P.fuel - fuelRate(P) * km);
+    if (P.fuel <= 0) { G.banner = { text: 'OUT OF FUEL!', sub: 'GRAB A CAN!', t: 2 }; }
+  }
+  if (P.fuel <= 0 && P.speed < 2 && P.dead <= 0) { return gameOver('OUT OF FUEL', 'You should have grabbed that jerrycan.'); }
+  const range = P.fuel / fuelRate(P);
+  P.lowBeep -= dt; if (range < 0.8 && P.fuel > 0 && P.lowBeep <= 0) { P.lowBeep = 1.2; sfx('beep'); }
+  // heat / condition
+  if (P.speed > 100 || P.nitro > 0) P.heat += ((P.speed - 100) * 0.11 + (P.nitro > 0 ? 12 : 0)) * dt;
+  else P.heat -= 9 * dt;
+  P.heat = clamp(P.heat, 0, 100);
+  if (P.heat >= 100 && P.overheat <= 0) { P.overheat = 3; P.heat = 60; P.engine = Math.max(0, P.engine - 12); floatText(P.x + 28, P.y - 66, 'OVERHEAT!', '#ff7a2a', 6); sfx('hit'); }
+  if (P.chain < 40) { P.clank -= dt; if (P.clank <= 0) { P.clank = rand(1.5, 3); sfx('clank'); } }
+  // timers
+  for (const k of ['wheelie', 'wheelieCd', 'inv', 'shield', 'spread', 'nitro', 'overheat', 'recoil']) P[k] = Math.max(0, P[k] - dt);
+  P.x += ((60 + (P.speed - 45) * 0.95) - P.x) * Math.min(1, dt * 4);
+  P.y += clamp(LANES[P.lane] - P.y, -(P.tyre < 40 ? 140 : 250) * dt, (P.tyre < 40 ? 140 : 250) * dt);
+  P.wf += P.speed * dt * 0.2;
+  // thump + exhaust
+  P.thump -= dt;
+  if (P.dead <= 0 && P.speed > 1) {
+    if (P.thump <= 0) {
+      if (P.fuel <= 0) { P.thump = rand(0.25, 0.6); sfx('sputter'); }
+      else { P.thump = 1 / (3 + P.speed / 14); sfx('thump', 0.8); }
+      P.bob = 1;
+      addP({ x: P.x + 2, y: P.y - 9, vx: -sp * 0.4 - 20, vy: -8, type: 'smoke', size: 2.5, life: .5, color: P.fuel <= 0 ? '#222' : '#8a8090' });
+    }
+  }
+  P.bob = Math.max(0, P.bob - dt * 10);
+  if (P.overheat > 0 && Math.random() < .4) addP({ x: P.x + 26, y: P.y - 22, vx: -sp * .3, vy: -40, type: 'smoke', size: 3, life: .5, color: '#ddd' });
+  if (P.nitro > 0) addP({ x: P.x + 2, y: P.y - 9, vx: -200, vy: rand(-10, 10), life: .2, size: 3, color: pick(['#5af', '#aef', '#fff']) });
+  // death / respawn
+  if (P.dead > 0) {
+    P.dead -= dt;
+    if (P.dead <= 0) {
+      if (G.lives <= 0) return gameOver('WASTED', 'The highway claims another thumper.');
+      P.hp = 100; P.inv = 2.5; P.spread = 0; P.heat = 0; P.overheat = 0; P.dead = 0;
+      if (P.fuel < 3) P.fuel = 3;
+      floatText(P.x + 28, P.y - 70, 'BACK IN THE SADDLE', '#7aff7a', 5, 1.5);
+    }
+  }
+
+  spawning(dt);
+  updateEnemies(dt);
+  updateBoss(dt);
+
+  // world-attached objects
+  for (const h of G.hazards) { h.x -= sp * dt; if (h.type === 'fire') h.life -= dt; }
+  G.hazards = G.hazards.filter(h => h.x > -60 && (h.type !== 'fire' || h.life > 0));
+  for (const s of G.signs) s.x -= sp * dt;
+  G.signs = G.signs.filter(s => s.x > -80);
+  for (const p of G.pickups) { p.x -= sp * dt; p.t += dt; }
+  for (const t of G.traffic) {
+    t.wf += dt * 10;
+    if (t.type === 'cow') {
+      t.x -= sp * dt; t.y += t.vy * dt;
+      if (!t.moo && t.x < W - 50) { t.moo = true; sfx('moo'); floatText(t.x + 18, t.y - 30, 'MOOO!', '#fff', 5); }
+    } else {
+      t.x += (t.spd - P.speed) * 3.2 * dt;
+      if (!t.honk && t.x < W - 40 && t.x > 0) { t.honk = true; sfx('honk'); floatText(t.x + 20, t.y - (t.type === 'truck' ? 64 : 44), t.type === 'auto' ? 'PAAN PAAN!' : 'HOOONK!', '#ffe46a', 5); }
+    }
+  }
+  G.traffic = G.traffic.filter(t => t.x > -120 && t.x < W + 220 && t.y < 270);
+
+  // bottles
+  for (const b of G.bottles) {
+    b.t += dt; b.x1 -= sp * dt; b.x0 -= sp * dt * 0.2;
+    if (b.t >= b.T) { b.done = true; G.hazards.push({ type: 'fire', x: b.x1 - 10, y: b.y1, life: 2.4 }); sfx('boom', false); spark(b.x1, b.y1 - 4, '#ff7a2a'); }
+  }
+  G.bottles = G.bottles.filter(b => !b.done);
+
+  // player bullets
+  for (const b of G.bullets) {
+    b.x += b.vx * dt; b.y += b.vy * dt;
+    if (b.x > W + 10 || b.y < ROAD_TOP - 4 || b.y > ROAD_BOT + 4) { b.dead = true; continue; }
+    for (const t of G.traffic) {
+      const w = t.type === 'truck' ? 100 : t.type === 'auto' ? 42 : 30;
+      if (Math.abs(b.y - t.y) < 11 && b.x > t.x + 2 && b.x < t.x + w) {
+        b.dead = true; spark(b.x, b.y - b.h);
+        if (t.type === 'cow') { G.score = Math.max(0, G.score - 500); G.cowHits++; sfx('moo'); floatText(t.x + 18, t.y - 34, "DON'T SHOOT THE COW! -500", '#ff5a5a', 5, 1.4); }
+        break;
+      }
+    }
+    if (b.dead) continue;
+    for (const e of G.enemies) {
+      if (e.dead || e.state === 'warn') continue;
+      if (Math.abs(b.y - e.y) < 12 && b.x > e.x + 4 && b.x < e.x + 52) { b.dead = true; spark(b.x, b.y - b.h); damageEnemy(e, b.dmg); break; }
+    }
+    if (b.dead) continue;
+    const B = G.boss;
+    if (B && B.state !== 'dying' && Math.abs(b.y - B.y) < 18 && b.x > B.x + 8 && b.x < B.x + 80) { b.dead = true; spark(b.x, b.y - b.h); damageBoss(b.dmg); }
+  }
+  G.bullets = G.bullets.filter(b => !b.dead);
+
+  // enemy bullets
+  for (const b of G.ebullets) {
+    b.x += b.vx * dt; b.y += b.vy * dt;
+    if (b.x < -10 || b.y < ROAD_TOP - 10 || b.y > ROAD_BOT + 10) { b.dead = true; continue; }
+    for (const t of G.traffic) {
+      const w = t.type === 'truck' ? 100 : t.type === 'auto' ? 42 : 0;
+      if (w && Math.abs(b.y - t.y) < 11 && b.x > t.x + 2 && b.x < t.x + w) { b.dead = true; spark(b.x, b.y - b.h, '#ff7a2a'); break; }
+    }
+    if (!b.dead && P.dead <= 0 && Math.abs(b.y - P.y) < 10 && b.x > P.x + 8 && b.x < P.x + 44) {
+      b.dead = true;
+      if (P.shield > 0) spark(b.x, b.y - b.h, '#5af'); else hurtPlayer(b.dmg, null);
+    }
+  }
+  G.ebullets = G.ebullets.filter(b => !b.dead);
+
+  // player vs ground hazards / traffic / pickups
+  if (P.dead <= 0) {
+    const px0 = P.x + 10, px1 = P.x + 46;
+    for (const h of G.hazards) {
+      if (h.hit) continue;
+      if (h.type === 'breaker') {
+        const bx = h.x + (ROAD_BOT - P.y) * 0.12;
+        if (bx > px0 && bx < px1) {
+          h.hit = true;
+          if (P.speed > 70 && P.wheelie <= 0) { hurtPlayer(6, 'BUMP!'); P.chain = Math.max(0, P.chain - 12); sfx('bump'); G.shake = 5; }
+          else { G.score += 50; floatText(P.x + 28, P.y - 62, 'SMOOTH +50', '#7aff7a'); }
+        }
+        continue;
+      }
+      const w = h.type === 'hole' ? 18 : h.type === 'oil' ? 24 : 20;
+      if (Math.abs(h.y - P.y) < 9 && h.x + w > px0 + 4 && h.x < px1 - 4) {
+        h.hit = true;
+        if (P.wheelie > 0) { G.score += 50; floatText(P.x + 28, P.y - 62, 'HOP! +50', '#7aff7a'); continue; }
+        if (h.type === 'hole') { if (hurtPlayer(6, 'POTHOLE!')) { P.tyre = Math.max(0, P.tyre - 12); sfx('bump'); } }
+        else if (h.type === 'oil') { P.tyre = Math.max(0, P.tyre - 5); changeLane(P.lane === 0 ? 1 : P.lane === 2 ? -1 : pick([-1, 1])); sfx('slip'); floatText(P.x + 28, P.y - 62, 'SLIPPERY!', '#aef', 5); }
+        else if (h.type === 'fire') { hurtPlayer(10, 'BURN!'); }
+      }
+    }
+    for (const t of G.traffic) {
+      if (t.hit) continue;
+      const w = t.type === 'truck' ? 96 : t.type === 'auto' ? 40 : 30;
+      if (Math.abs(t.y - P.y) < 11 && t.x + w > px0 && t.x + 4 < px1) {
+        t.hit = true;
+        hurtPlayer(t.type === 'truck' ? 20 : t.type === 'auto' ? 12 : 15, t.type === 'cow' ? 'MOOO!!' : 'CRASH!');
+        if (t.type === 'cow') sfx('moo');
+      }
+    }
+    for (const p of G.pickups) {
+      if (Math.abs(p.y - P.y) < 13 && p.x + 14 > px0 && p.x < px1) {
+        p.dead = true;
+        if (p.type === 'can') addFuel(0.7);
+        else if (p.type === 'jerry') addFuel(4, '+4L JERRYCAN!');
+        else {
+          sfx('pickup');
+          if (p.type === 'wrench') { P.tyre = Math.min(100, P.tyre + 25); P.chain = Math.min(100, P.chain + 25); P.engine = Math.min(100, P.engine + 25); P.heat = Math.max(0, P.heat - 30); P.hp = Math.min(100, P.hp + 10); floatText(P.x + 28, P.y - 62, 'QUICK FIX!', '#7aff7a'); }
+          if (p.type === 'shield') { P.shield = 6; floatText(P.x + 28, P.y - 62, 'HELMET SHIELD!', '#5af'); }
+          if (p.type === 'spread') { P.spread = 10; floatText(P.x + 28, P.y - 62, 'SPREAD GUN!', '#ff5a5a'); }
+          if (p.type === 'nitro') { P.nitro = 4; floatText(P.x + 28, P.y - 62, 'NITRO!', '#aef'); }
+        }
+      }
+    }
+    G.pickups = G.pickups.filter(p => !p.dead && p.x > -30);
+  }
+
+  // particles & texts
+  for (const p of G.particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += p.grav * dt; p.life -= dt; }
+  G.particles = G.particles.filter(p => p.life > 0);
+  for (const t of G.texts) { t.t -= dt; t.y -= 14 * dt; }
+  G.texts = G.texts.filter(t => t.t > 0);
+  if (G.banner) { G.banner.t -= dt; if (G.banner.t <= 0) G.banner = null; }
+  G.shake = Math.max(0, G.shake - dt * 18);
+  G.fadeIn = Math.max(0, G.fadeIn - dt);
+
+  // --- stage flow ---
+  if (!G.pitDone && G.dist >= PIT_KM && G.pitT <= 0) {
+    G.pitT = 1.6;
+    for (const e of G.enemies) if (e.state !== 'warn') e.state = 'leave'; else e.dead = true;
+    G.ebullets = []; G.bottles = [];
+    G.banner = { text: 'PITSTOP', sub: 'THUMPER DHABA & GARAGE', t: 1.6 };
+  }
+  if (G.pitT > 0) {
+    G.pitT -= dt;
+    if (G.pitT <= 0) { G.pitT = 0; state = 'shop'; G.shopSel = 0; G.shopMsg = ''; G.mechLine = pick(MECH_LINES); }
+  }
+  if (G.pitDone && G.dist >= BOSS_KM && G.bossStage === 0) {
+    G.bossStage = 1; G.warnT = 3.2; sfx('warn');
+    for (const e of G.enemies) if (e.state !== 'warn') e.state = 'leave';
+  }
+  if (G.bossStage === 1) { G.warnT -= dt; if (G.warnT <= 0) { G.bossStage = 2; spawnBoss(); bossMusic = true; mTempo = 0.16; } }
+  if (G.bossStage === 3) {
+    G.endT -= dt;
+    const B = G.boss;
+    if (B && Math.random() < 0.25) explode(B.x + rand(10, 70), B.y - rand(10, 60), Math.random() < 0.3);
+    if (B) B.x += 40 * dt;
+    if (G.endT <= 0) stageClear();
+  }
+}
+
+function gameOver(reason, sub) {
+  state = 'over'; G.reason = reason; G.reasonSub = sub; musicOn = false;
+  if (G.score > hiScore) { hiScore = G.score; localStorage.setItem('thumperHi', hiScore); G.newHi = true; }
+}
+function stageClear() {
+  const P = G.player;
+  G.bonus = { fuel: Math.round(P.fuel * 100), hp: Math.round(Math.max(0, P.hp) * 10), lives: G.lives * 2000, cow: G.cowHits === 0 ? 3000 : 0 };
+  G.score += G.bonus.fuel + G.bonus.hp + G.bonus.lives + G.bonus.cow;
+  if (G.score > hiScore) { hiScore = G.score; localStorage.setItem('thumperHi', hiScore); G.newHi = true; }
+  state = 'clear'; musicOn = false; G.clearT = 0; sfx('buy');
+}
+
+// ---------- SHOP ----------
+const SHOP = [
+  { name: 'FILL TANK', cost: P => Math.ceil((P.tank - P.fuel) * 8), can: P => P.tank - P.fuel > 0.1, buy: P => { P.fuel = P.tank; }, partial: true, info: 'RS 8 PER LITRE' },
+  { name: 'MASALA CHAI', cost: () => 40, can: P => P.hp < 100, buy: P => { P.hp = Math.min(100, P.hp + 35); }, info: '+35 HP. KADAK.' },
+  { name: 'ENGINE SERVICE', cost: () => 120, can: P => P.engine < 100 || P.heat > 0, buy: P => { P.engine = 100; P.heat = 0; }, info: 'FULL POWER, ZERO HEAT' },
+  { name: 'NEW TYRES', cost: () => 100, can: P => P.tyre < 100, buy: P => { P.tyre = 100; }, info: 'SHARPER LANE CHANGES' },
+  { name: 'CHAIN LUBE + TIGHTEN', cost: () => 60, can: P => P.chain < 100, buy: P => { P.chain = 100; }, info: 'FASTER ACCELERATION' },
+  { name: 'GUN UPGRADE', dyn: P => P.gun === 1 ? 'GUN: DOUBLE BARREL' : P.gun === 2 ? 'GUN: UZI SMG' : 'GUN: MAXED', cost: P => P.gun === 1 ? 250 : 450, can: P => P.gun < 3, buy: P => { P.gun++; }, info: 'MORE DAKKA' },
+  { name: 'CRASH GUARD (ARMOR)', cost: () => 220, can: P => !P.armor, buy: P => { P.armor = true; }, info: '-35% DAMAGE TAKEN' },
+  { name: 'BIG TANK (18L)', cost: () => 180, can: P => P.tank < 18, buy: P => { P.tank = 18; }, info: '+5 LITRE CAPACITY' },
+  { name: 'RIDE ON >>', ride: true, info: 'BACK TO THE HIGHWAY' },
+];
+function leaveShop() {
+  state = 'play'; G.pitDone = true; G.fadeIn = 1; G.enemies = []; G.ebullets = []; G.hazards = []; G.traffic = []; G.pickups = [];
+  G.spawnT = 2.5; G.banner = { text: 'RIDE ON!', sub: '3 KM TO THE GANG HQ', t: 2.2 }; sfx('rev');
+}
+function buyItem(i) {
+  const it = SHOP[i], P = G.player;
+  if (it.ride) return leaveShop();
+  G.shopMsgT = 1.8;
+  if (!it.can(P)) { sfx('deny'); G.shopMsg = 'NOTHING TO DO HERE, BHAI'; return; }
+  const c = it.cost(P);
+  if (P.coins < c) {
+    if (it.partial && P.coins >= 8) { const l = Math.floor(P.coins / 8); P.coins -= l * 8; P.fuel = Math.min(P.tank, P.fuel + l); sfx('fuel'); G.shopMsg = 'FILLED ' + l + 'L (ALL YOUR CASH)'; return; }
+    sfx('deny'); G.shopMsg = 'NOT ENOUGH CASH, BHAI!'; return;
+  }
+  P.coins -= c; it.buy(P); sfx('buy'); G.shopMsg = 'DONE! ' + (it.info || '');
+}
+function updateShop(dt) {
+  G.time += dt; G.shopMsgT -= dt;
+  if (hit('ArrowUp', 'KeyW')) { G.shopSel = (G.shopSel + SHOP.length - 1) % SHOP.length; sfx('select'); }
+  if (hit('ArrowDown', 'KeyS')) { G.shopSel = (G.shopSel + 1) % SHOP.length; sfx('select'); }
+  for (let i = 0; i < SHOP.length; i++) if (hit('Digit' + (i + 1), 'Numpad' + (i + 1))) { G.shopSel = i; buyItem(i); }
+  if (hit('Enter', 'Space')) buyItem(G.shopSel);
+  if (hit('Escape', 'KeyR')) leaveShop();
+}
+
+// ---------- DRAWING ----------
+function setCam(sx = 0, sy = 0) { ctx.setTransform(2, 0, 0, 2, Math.round(sx) * 2, Math.round(sy) * 2); ctx.imageSmoothingEnabled = false; }
+function drawLayer(img, off) {
+  const o = ((off % 480) + 480) % 480 * 2;   // canvas px
+  ctx.drawImage(img, o, 0, 960 - o, 360, 0, 0, (960 - o) / 2, 180);
+  ctx.drawImage(img, 0, 0, o, 360, (960 - o) / 2, 0, o / 2, 180);
+}
+function drawBackground(scroll) {
+  ctx.drawImage(SKY, 0, 0, 480, 180);
+  // FAR/MID are 960 logical wide -> wrap at 960
+  for (const [img, f] of [[FAR, 0.08], [MID, 0.3]]) {
+    const off = (scroll * f) % 960;
+    ctx.drawImage(img, 0, 0, 1920, 360, -off, 0, 960, 180);
+    ctx.drawImage(img, 0, 0, 1920, 360, 960 - off, 0, 960, 180);
+  }
+  // sidewalk
+  R(0, 170, 480, 10, '#4a3d58'); R(0, 169, 480, 1, '#6e5c80');
+  const so = scroll % 16; for (let x = -so; x < 480; x += 16) R(x, 170, 1, 10, '#3a2e48');
+  // lamp posts
+  const lo = scroll % 150;
+  for (let x = -lo; x < 500; x += 150) {
+    R(x, 118, 2, 56, '#1e1a28'); R(x, 118, 12, 2, '#1e1a28'); R(x + 9, 120, 5, 2, '#ffe9a8');
+    ctx.fillStyle = 'rgba(255,220,140,0.10)'; ctx.beginPath(); ctx.moveTo(x + 9, 122); ctx.lineTo(x - 10, 178); ctx.lineTo(x + 34, 178); ctx.fill();
+  }
+  // road
+  const ro = scroll % 480;
+  ctx.drawImage(ROADTEX, ro * 2, 0, 960 - ro * 2, 168, 0, 178, 480 - ro, 84);
+  ctx.drawImage(ROADTEX, 0, 0, ro * 2, 168, 480 - ro, 178, ro, 84);
+  R(0, 178, 480, 2, '#1a1820'); R(0, 180, 480, 2, '#e8c84a');
+  const dO = scroll % 48;
+  for (let x = -dO; x < 480; x += 48) { R(x, 213, 24, 2, '#d9d9d9'); R(x, 241, 24, 2, '#d9d9d9'); }
+  R(0, 259, 480, 2, '#e8e8e8');
+  // kerb
+  R(0, 262, 480, 8, '#1e1a24');
+  const ko = scroll % 20;
+  for (let x = -ko - 10; x < 490; x += 20) { ctx.fillStyle = '#d8b020'; ctx.beginPath(); ctx.moveTo(x, 270); ctx.lineTo(x + 6, 262); ctx.lineTo(x + 16, 262); ctx.lineTo(x + 10, 270); ctx.fill(); }
+}
+function drawSign(s) {
+  if (s.type === 'bump') {
+    R(s.x + 6, 146, 2, 30, '#555');
+    ctx.fillStyle = '#ffd21a'; ctx.beginPath(); ctx.moveTo(s.x + 7, 130); ctx.lineTo(s.x + 19, 150); ctx.lineTo(s.x - 5, 150); ctx.fill();
+    ctx.strokeStyle = '#c81e1e'; ctx.lineWidth = 1.5; ctx.stroke();
+    R(s.x + 1, 144, 12, 2, '#111'); R(s.x + 4, 142, 6, 2, '#111');
+    txt('BUMP', s.x + 7, 153, 4, '#ffd21a', 'center');
+  } else if (s.type === 'pit') {
+    R(s.x + 10, 140, 3, 36, '#555'); R(s.x + 70, 140, 3, 36, '#555');
+    R(s.x - 2, 110, 86, 34, '#0a0a0a'); R(s.x, 112, 82, 30, '#1a7a3a'); R(s.x + 1, 113, 80, 28, '#239a4a');
+    txt('THUMPER DHABA', s.x + 41, 116, 5, '#fff', 'center', false);
+    txt('& GARAGE', s.x + 41, 124, 5, '#ffe46a', 'center', false);
+    txt('500 M  >>', s.x + 41, 133, 4, '#fff', 'center', false);
+  }
+}
+function drawHazard(h) {
+  if (h.type === 'hole') {
+    ctx.fillStyle = '#4a4552'; ctx.beginPath(); ctx.ellipse(h.x + 9, h.y - 3, 10, 4, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = '#121016'; ctx.beginPath(); ctx.ellipse(h.x + 9, h.y - 3, 8, 3, 0, 0, 7); ctx.fill();
+  } else if (h.type === 'oil') {
+    ctx.fillStyle = '#0a0a10'; ctx.beginPath(); ctx.ellipse(h.x + 12, h.y - 3, 13, 4, 0, 0, 7); ctx.fill();
+    R(h.x + 6, h.y - 5, 4, 1, '#7a4ac8'); R(h.x + 12, h.y - 4, 5, 1, '#2fb3b3'); R(h.x + 9, h.y - 2, 3, 1, '#c8a02f');
+  } else if (h.type === 'breaker') {
+    for (let y = ROAD_TOP + 2; y < ROAD_BOT - 2; y++) {
+      const x = h.x + (ROAD_BOT - y) * 0.12;
+      R(x, y, 6, 1, Math.floor((y - ROAD_TOP) / 5) % 2 ? '#111' : '#ffd21a');
+    }
+  } else if (h.type === 'fire') {
+    for (let i = 0; i < 6; i++) {
+      const fx = h.x + i * 3.5, fh = 6 + Math.sin(G.time * 20 + i * 2) * 3 + Math.min(h.life, 1) * 4;
+      R(fx, h.y - fh, 3, fh, '#ff5a1a'); R(fx + 1, h.y - fh * 0.6, 2, fh * 0.6, '#ffd24a');
+    }
+  }
+}
+function drawPickup(p) {
+  const bob = Math.round(Math.sin(p.t * 6) * 2), x = Math.round(p.x), y = p.y - 6 + bob;
+  ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.beginPath(); ctx.ellipse(x + 6, p.y - 2, 7, 2, 0, 0, 7); ctx.fill();
+  if (p.type === 'can') {
+    R(x + 1, y - 11, 9, 11, '#111'); R(x + 2, y - 10, 7, 9, '#e02020'); R(x + 3, y - 9, 2, 6, '#ff7a7a');
+    R(x + 7, y - 13, 2, 3, '#ccc'); R(x + 3, y - 12, 3, 1, '#111');
+    if (Math.floor(G.time * 6) % 2) R(x + 2, y - 7, 7, 1, '#fff');
+  } else if (p.type === 'jerry') {
+    const gl = 0.3 + Math.sin(G.time * 8) * 0.2;
+    ctx.fillStyle = `rgba(120,255,120,${gl})`; ctx.fillRect(x - 3, y - 21, 20, 22);
+    R(x, y - 18, 14, 18, '#0a0a0a'); R(x + 1, y - 17, 12, 16, '#2f8a2f'); R(x + 2, y - 16, 2, 14, '#5ac85a');
+    ln2(x + 3, y - 14, x + 11, y - 4, '#1f5a1f'); ln2(x + 11, y - 14, x + 3, y - 4, '#1f5a1f');
+    R(x + 3, y - 21, 6, 3, '#0a0a0a'); R(x + 10, y - 21, 3, 3, '#e8c84a');
+    txt('FUEL', x + 7, y - 30, 4, '#7aff7a', 'center');
+  } else {
+    const L = { wrench: ['W', '#ccc'], shield: ['B', '#5af'], spread: ['S', '#ff5a5a'], nitro: ['N', '#aef'] }[p.type];
+    const fl = Math.floor(G.time * 10) % 2;
+    R(x - 3, y - 12 + (fl ? 1 : 0), 4, 2, '#bbb'); R(x + 13, y - 12 + (fl ? 1 : 0), 4, 2, '#bbb');
+    R(x, y - 16, 14, 10, '#111'); R(x + 1, y - 15, 12, 8, '#d0d0d0'); R(x + 1, y - 15, 12, 2, '#fff');
+    txt(L[0], x + 7, y - 14, 6, L[1] === '#ccc' ? '#555' : L[1], 'center', false);
+  }
+}
+function ln2(x0, y0, x1, y1, c) { const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0)); for (let i = 0; i <= n; i++) R(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n, 1, 1, c); }
+function shadow(x, y, w) { ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.beginPath(); ctx.ellipse(x, y - 1, w, 3, 0, 0, 7); ctx.fill(); }
+function drawPlayer() {
+  const P = G.player; if (P.dead > 0) return;
+  if (P.inv > 0 && Math.floor(G.time * 20) % 2) return;
+  const img = SPR.player[Math.abs(Math.floor(P.wf)) % 2];
+  const wob = P.tyre < 40 ? Math.round(Math.sin(G.time * 25)) : 0;
+  shadow(P.x + 28, P.y, 26);
+  const ang = P.wheelie > 0 ? Math.min(0.32, Math.sin(Math.PI * (P.wheelie / 0.75)) * 0.5) : 0;
+  ctx.save(); ctx.translate(Math.round(P.x + 12 + (P.recoil > 0 ? -1 : 0)), Math.round(P.y - (P.bob > 0.5 ? 1 : 0) + wob));
+  ctx.rotate(-ang); ctx.drawImage(img, -12, -56); ctx.restore();
+  if (P.shield > 0) {
+    ctx.strokeStyle = `rgba(90,170,255,${0.5 + Math.sin(G.time * 15) * 0.3})`; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.ellipse(P.x + 28, P.y - 28, 32, 30, 0, 0, 7); ctx.stroke();
+  }
+  if (P.nitro > 0) for (let i = 0; i < 4; i++) R(P.x - 10 - i * 12 - (G.time * 400 % 12), P.y - 30 + i * 6, 8, 1, 'rgba(170,230,255,.7)');
+}
+function drawRider(e, img, white, scale) {
+  const s = 56 * scale;
+  shadow(e.x + s / 2, e.y, s * 0.45);
+  ctx.drawImage(e.flash > 0 ? white : img, Math.round(e.x), Math.round(e.y - s), s, s);
+}
+function drawEnemy(e) {
+  const S = SPR[e.type];
+  if (e.state === 'warn') return;
+  drawRider(e, S[Math.floor(e.wf) % 2], S.white, 1);
+  if (e.tag > 0 && e.x < W - 20) txt(e.d.name, e.x + 28, e.y - 66, 4, '#ffd23a', 'center');
+  if (e.d.hp > 2 && e.hp < e.d.hp) { R(e.x + 14, e.y - 60, 28, 2, '#300'); R(e.x + 14, e.y - 60, 28 * e.hp / e.d.hp, 2, '#ff3a3a'); }
+}
+function drawBoss() {
+  const B = G.boss; if (!B) return;
+  const S = SPR.x440;
+  if (B.state === 'charge' && B.phase === 0 && Math.floor(G.time * 12) % 2) {
+    txt('!', B.x + 42, B.y - 100, 12, '#ff3a3a', 'center');
+    R(0, B.y - 14, 480, 2, 'rgba(255,40,40,.5)');
+  }
+  drawRider(B, S[Math.floor(B.wf) % 2], S.white, 1.5);
+}
+function drawTraffic(t) {
+  if (t.type === 'cow') { shadow(t.x + 16, t.y, 14); ctx.drawImage(SPR.cow[Math.floor(t.wf / 3) % 2], Math.round(t.x), Math.round(t.y - 26)); return; }
+  const img = SPR[t.type][Math.floor(t.wf) % 2];
+  shadow(t.x + img.width / 2, t.y, img.width * 0.45);
+  ctx.drawImage(img, Math.round(t.x), Math.round(t.y - img.height));
+  if (t.type === 'truck') { txt('HORN OK', t.x + 35, t.y - 44, 4, '#c81e1e', 'center', false); txt('PLEASE', t.x + 35, t.y - 37, 4, '#1a5ac8', 'center', false); }
+}
+function drawWorld() {
+  const P = G.player;
+  setCam(G.shake ? rand(-G.shake, G.shake) : 0, G.shake ? rand(-G.shake, G.shake) : 0);
+  drawBackground(G.scroll);
+  for (const s of G.signs) drawSign(s);
+  for (const h of G.hazards) drawHazard(h);
+  // depth-sorted entities
+  const list = [];
+  for (const t of G.traffic) list.push([t.y, () => drawTraffic(t)]);
+  for (const e of G.enemies) list.push([e.y, () => drawEnemy(e)]);
+  for (const p of G.pickups) list.push([p.y + 0.5, () => drawPickup(p)]);
+  if (G.boss && !(G.bossStage === 3 && G.endT < 1.2)) list.push([G.boss.y, drawBoss]);
+  list.push([P.y + 0.1, drawPlayer]);
+  list.sort((a, b) => a[0] - b[0]); for (const [, f] of list) f();
+  // bottles
+  for (const b of G.bottles) {
+    const k = b.t / b.T, x = b.x0 + (b.x1 - b.x0) * k, gy = b.y0 + (b.y1 - b.y0) * k, h = Math.sin(Math.PI * k) * 50 + b.h0 * (1 - k);
+    R(x - 1, gy - h - 2, 3, 5, '#5a3a10'); R(x, gy - h - 4, 1, 2, '#aaa');
+    R(x + rand(-1, 1), gy - h - 7, 2, 3, pick(['#ff5a1a', '#ffd24a']));
+    R(b.x1 - 4, b.y1 - 2, 8, 1, 'rgba(255,60,30,.5)');
+  }
+  // bullets
+  for (const b of G.bullets) { R(b.x - 4, b.y - b.h, 4, 1, 'rgba(255,240,150,.5)'); R(b.x, b.y - b.h - 1, 3, 2, '#fff3a0'); }
+  for (const b of G.ebullets) {
+    const s = b.big ? 4 : 3;
+    R(b.x - 1, b.y - b.h - 1, s + 2, s, 'rgba(255,90,40,.45)'); R(b.x, b.y - b.h - 1, s, s - 1, b.big ? '#ff3a3a' : '#ff8a2a');
+  }
+  // rammer warnings
+  for (const e of G.enemies) if (e.state === 'warn' && Math.floor(G.time * 10) % 2) {
+    R(2, e.y - 30, 30, 14, '#c81e1e'); txt('REAR!', 17, e.y - 27, 5, '#fff', 'center', false);
+    txt('>>', 40, e.y - 28, 7, '#ff3a3a');
+  }
+  // particles
+  for (const p of G.particles) {
+    const k = p.life / p.max;
+    if (p.type === 'sq') R(p.x, p.y, p.size, p.size, p.color);
+    else if (p.type === 'smoke') { ctx.globalAlpha = k * 0.7; ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(p.x, p.y, p.size * (1.6 - k), 0, 7); ctx.fill(); ctx.globalAlpha = 1; }
+    else if (p.type === 'flash') { R(p.x - p.size / 2, p.y - 1, p.size, 3, p.color); R(p.x - 1, p.y - p.size / 2, 3, p.size, p.color); }
+    else if (p.type === 'boom') {
+      const r = p.size * (1.1 - k) + 3;
+      ctx.fillStyle = k > .7 ? '#fff6c0' : k > .45 ? '#ffd24a' : k > .25 ? '#ff7a2a' : '#7a2a2a';
+      ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, 7); ctx.fill();
+      if (k < .7) { ctx.fillStyle = '#ffe46a'; ctx.beginPath(); ctx.arc(p.x, p.y, r * 0.5, 0, 7); ctx.fill(); }
+    }
+  }
+  for (const t of G.texts) { ctx.globalAlpha = Math.min(1, t.t / t.max * 2); txt(t.s, t.x, t.y, t.size, t.c, 'center'); ctx.globalAlpha = 1; }
+  // low-fuel vignette
+  const range = P.fuel / fuelRate(P);
+  if (range < 0.8 && state === 'play') { ctx.fillStyle = `rgba(255,0,0,${0.08 + Math.sin(G.time * 8) * 0.06})`; ctx.fillRect(0, 0, W, H); }
+}
+function bar(x, y, w, h, v, c, bg = '#2a0a0a') { R(x - 1, y - 1, w + 2, h + 2, '#000'); R(x, y, w, h, bg); R(x, y, Math.max(0, w * clamp(v, 0, 1)), h, c); R(x, y, Math.max(0, w * clamp(v, 0, 1)), 1, 'rgba(255,255,255,.35)'); }
+function condColor(v) { return v > 60 ? '#5ad05a' : v > 35 ? '#e8c84a' : '#ff3a3a'; }
+function drawMedal(x, y) { R(x, y, 2, 4, '#c81e1e'); R(x + 3, y, 2, 4, '#1a5ac8'); R(x, y + 4, 5, 5, '#e8c84a'); R(x + 1, y + 5, 3, 3, '#fff3a0'); }
+function drawHUD() {
+  setCam();
+  const P = G.player;
+  R(0, 0, 480, 31, 'rgba(8,4,16,.82)'); R(0, 31, 480, 1, '#e8c84a');
+  txt('1P ' + pad(G.score, 7), 4, 3, 5, '#fff');
+  txt('HI ' + pad(Math.max(hiScore, G.score), 7), 70, 3, 5, '#ffcf3a');
+  for (let i = 0; i < G.lives; i++) drawMedal(138 + i * 8, 2);
+  txt('RS ' + P.coins, 168, 3, 5, '#ffe46a');
+  txt(GUNS[P.gun] + (P.armor ? ' +ARMOR' : ''), 220, 3, 5, '#ff9a5a');
+  txt(pad(P.speed, 3) + ' KM/H', 476, 3, 5, P.nitro > 0 ? '#aef' : '#fff', 'right');
+  // HP + fuel
+  txt('HP', 4, 13, 5, '#fff'); bar(18, 13, 60, 5, P.hp / 100, condColor(P.hp));
+  txt('FUEL', 4, 22, 5, '#fff'); bar(26, 22, 52, 5, P.fuel / P.tank, P.fuel / P.tank < .25 ? '#ff3a3a' : '#ff9a1a', '#2a1a0a');
+  txt(P.fuel.toFixed(1) + 'L', 82, 22, 5, '#ffcf8a');
+  const range = P.fuel / fuelRate(P), low = range < 0.8;
+  txt('RANGE', 112, 12, 4, low ? '#ff7a7a' : '#aaa');
+  if (!low || Math.floor(G.time * 4) % 2) txt(range.toFixed(1) + ' KM', 112, 19, 8, low ? '#ff3a3a' : '#7aff7a');
+  if (low) txt('RESERVE!', 140, 12, 4, '#ff3a3a');
+  // conditions
+  const C = [['ENG', P.engine], ['TYR', P.tyre], ['CHN', P.chain]];
+  C.forEach(([l, v], i) => { const x = 196 + i * 50; txt(l, x, 13, 4, '#ccc'); bar(x + 14, 13, 28, 4, v / 100, condColor(v)); });
+  txt('HEAT', 196, 22, 4, P.overheat > 0 ? '#ff3a3a' : '#ccc'); bar(214, 22, 62, 4, P.heat / 100, P.heat > 75 ? '#ff3a3a' : '#ff9a1a', '#1a1010');
+  // power-ups
+  let px = 290;
+  const PU = [['SPREAD', P.spread, '#ff5a5a'], ['SHIELD', P.shield, '#5af'], ['NITRO', P.nitro, '#aef']];
+  for (const [n, t, c] of PU) if (t > 0) { txt(n + ' ' + Math.ceil(t), px, 22, 4, c); px += 52; }
+  txt(P.wheelieCd > 0 ? 'WHEELIE ..' : 'WHEELIE OK', 476, 13, 4, P.wheelieCd > 0 ? '#666' : '#7aff7a', 'right');
+  // progress bar
+  R(0, 263, 480, 7, 'rgba(8,4,16,.85)');
+  const x0 = 60, x1 = 420, k = G.dist / BOSS_KM;
+  R(x0, 266, x1 - x0, 1, '#555'); R(x0, 266, (x1 - x0) * k, 1, '#e8c84a');
+  R(x0 + (x1 - x0) * 0.5 - 2, 264, 4, 5, G.pitDone ? '#555' : '#2fb34a');
+  R(x1 - 2, 264, 5, 5, '#c81e1e');
+  R(x0 + (x1 - x0) * k - 1, 264, 3, 5, '#fff');
+  txt(G.dist.toFixed(2) + ' / 6 KM', 4, 264, 4, '#ccc');
+  txt(G.pitDone ? 'BOSS >' : 'PITSTOP >', 476, 264, 4, '#ccc', 'right');
+  // boss bar
+  if (G.boss && G.bossStage >= 2) {
+    const B = G.boss;
+    txt('HARLEY X440 GANG LEADER', 240, 36, 5, '#ff5a5a', 'center');
+    bar(140, 44, 200, 5, B.hp / B.max, B.enraged ? '#ff3a3a' : '#ff9a1a');
+  }
+  if (G.bossStage === 1 && Math.floor(G.time * 4) % 2) {
+    R(0, 100, 480, 40, 'rgba(160,0,0,.6)');
+    txt('!! WARNING !!', 240, 106, 14, '#fff', 'center');
+    txt('SOMETHING BIG IS THUMPING THIS WAY', 240, 126, 5, '#ffe46a', 'center');
+  }
+  if (G.banner) {
+    const a = Math.min(1, G.banner.t * 2);
+    ctx.globalAlpha = a;
+    txt(G.banner.text, 240, 88, 14, '#ffe46a', 'center');
+    if (G.banner.sub) txt(G.banner.sub, 240, 108, 6, '#fff', 'center');
+    ctx.globalAlpha = 1;
+  }
+  if (P.overheat > 0 && Math.floor(G.time * 6) % 2) txt('ENGINE OVERHEATED - EASE OFF!', 240, 150, 5, '#ff7a2a', 'center');
+  const fade = G.pitT > 0 ? 1 - G.pitT / 1.6 : G.fadeIn;
+  if (fade > 0) { ctx.fillStyle = `rgba(0,0,0,${fade})`; ctx.fillRect(0, 0, W, H); }
+}
+
+function drawLogo(y) {
+  ctx.font = '30px ' + FONT; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  for (const [t, yy] of [['THUMPER', y], ['RUN', y + 36]]) {
+    ctx.fillStyle = '#7a0a0a'; ctx.fillText(t, 243, yy + 3);
+    ctx.lineWidth = 4; ctx.strokeStyle = '#000'; ctx.strokeText(t, 240, yy);
+    const g = ctx.createLinearGradient(0, yy, 0, yy + 30);
+    g.addColorStop(0, '#fff6a0'); g.addColorStop(.45, '#ffb43a'); g.addColorStop(.55, '#ff6a1a'); g.addColorStop(1, '#c81e1e');
+    ctx.fillStyle = g; ctx.fillText(t, 240, yy);
+  }
+}
+function drawTitle(dt) {
+  titleT += dt; G.scroll += 260 * dt; G.time += dt;
+  const P = G.player; P.wf += 80 * dt * 0.2; P.thump -= dt; if (P.thump <= 0) { P.thump = 0.12; P.bob = 1; } P.bob = Math.max(0, P.bob - dt * 10);
+  setCam(); drawBackground(G.scroll);
+  P.x = 70 + Math.sin(titleT * 0.7) * 10; P.y = LANES[1];
+  drawPlayer();
+  ctx.fillStyle = 'rgba(0,0,0,.45)'; ctx.fillRect(0, 0, W, H);
+  drawLogo(26);
+  txt('A RETRO HIGHWAY SHOOTER', 240, 102, 6, '#fff', 'center');
+  txt('STAGE 1: CITY HIGHWAY', 240, 114, 5, '#ffcf3a', 'center');
+  const lines = [['ARROWS', 'STEER / THROTTLE / BRAKE'], ['SPACE', 'SHOOT'], ['SHIFT', 'WHEELIE (HOP HAZARDS)'], ['P / M', 'PAUSE / MUTE']];
+  lines.forEach(([k, v], i) => { txt(k, 200, 134 + i * 10, 5, '#ffe46a', 'right'); txt(v, 210, 134 + i * 10, 5, '#ddd'); });
+  txt('KILL RIDERS = FUEL.  WATCH YOUR RANGE.', 240, 182, 5, '#7aff7a', 'center');
+  if (Math.floor(titleT * 2) % 2) txt('PRESS ENTER TO RIDE', 240, 204, 8, '#fff', 'center');
+  txt('HI-SCORE ' + pad(hiScore, 7), 240, 226, 5, '#ffcf3a', 'center');
+  txt('(C) 2026 THUMPER RUN', 240, 250, 4, '#888', 'center');
+  if (hit('Enter', 'Space')) startGame();
+}
+function startGame() { G = newGame(); state = 'play'; musicOn = true; bossMusic = false; mTempo = 0.19; mStep = 0; G.fadeIn = 0.6; sfx('rev'); }
+
+function drawShop() {
+  const P = G.player, t = G.time;
+  setCam();
+  // night sky
+  ctx.drawImage(SKY, 0, 0, 480, 90, 0, 0, 480, 128);
+  ctx.fillStyle = 'rgba(10,5,30,.55)'; ctx.fillRect(0, 0, 480, 128);
+  R(0, 116, 480, 14, '#2a2030'); R(0, 116, 480, 1, '#4a3a50');
+  // dhaba shed
+  R(30, 36, 250, 4, '#8a8f97'); for (let x = 30; x < 280; x += 6) R(x, 36, 1, 4, '#5a5f67');
+  R(36, 40, 3, 76, '#4a2a14'); R(270, 40, 3, 76, '#4a2a14'); R(150, 40, 3, 76, '#4a2a14');
+  R(40, 40, 230, 76, 'rgba(255,190,90,.10)');
+  R(60, 14, 190, 20, '#0a0a0a'); R(62, 16, 186, 16, '#b3141b');
+  txt('THUMPER DHABA & GARAGE', 155, 21, 5, '#ffe46a', 'center', false);
+  for (const bx of [80, 155, 230]) { R(bx, 40, 1, 8, '#222'); R(bx - 1, 48, 3, 3, '#fff3a0'); ctx.fillStyle = 'rgba(255,220,120,.15)'; ctx.beginPath(); ctx.arc(bx, 50, 16 + Math.sin(t * 3 + bx) * 1, 0, 7); ctx.fill(); }
+  // counter + chai
+  R(46, 92, 90, 6, '#6a4020'); R(48, 98, 4, 18, '#4a2a14'); R(130, 98, 4, 18, '#4a2a14');
+  R(60, 84, 10, 8, '#bbb'); R(70, 86, 4, 2, '#bbb'); R(62, 82, 6, 2, '#888');
+  for (let i = 0; i < 3; i++) { const sy = 80 - ((t * 12 + i * 6) % 18); ctx.globalAlpha = 0.5; R(64 + Math.sin(t * 3 + i) * 2, sy, 2, 2, '#ddd'); ctx.globalAlpha = 1; }
+  R(84, 88, 4, 4, '#e8e0c0'); R(92, 88, 4, 4, '#e8e0c0'); R(85, 89, 2, 2, '#a86a3a'); R(93, 89, 2, 2, '#a86a3a');
+  // charpai
+  R(160, 100, 60, 3, '#7a5030'); for (let x = 162; x < 218; x += 4) R(x, 100, 2, 1, '#c8a060'); R(162, 103, 2, 12, '#5a3a1a'); R(216, 103, 2, 12, '#5a3a1a');
+  // fuel pump
+  R(296, 64, 22, 52, '#c81e1e'); R(299, 68, 16, 12, '#111'); txt(P.fuel.toFixed(1), 307, 71, 4, '#7aff7a', 'center', false);
+  R(300, 84, 14, 4, '#fff'); txt('PETROL', 307, 92, 3, '#fff', 'center', false); R(318, 78, 6, 2, '#222'); R(322, 78, 2, 20, '#222');
+  // bike + mechanic
+  ctx.drawImage(SPR.player[0], 340, 116 - 56);
+  const mx = 410, my = 116;
+  R(mx, my - 22, 10, 14, '#1a4a9a'); R(mx + 1, my - 8, 3, 8, '#1a4a9a'); R(mx + 6, my - 8, 3, 8, '#1a4a9a');
+  R(mx + 1, my - 30, 8, 8, '#a8703f'); R(mx + 1, my - 31, 8, 2, '#222'); R(mx + 3, my - 27, 5, 1, '#222');
+  const arm = Math.sin(t * 8) > 0 ? -2 : 0;
+  R(mx - 6, my - 18 + arm, 7, 3, '#1a4a9a'); R(mx - 10, my - 19 + arm, 5, 2, '#bbb');
+  if (Math.sin(t * 8) > 0.9) spark && R(mx - 12, my - 21, 2, 2, '#ffe46a');
+  txt(G.mechLine, 240, 3, 4, '#ffe9a8', 'center');
+  // menu panel
+  R(8, 132, 300, 134, '#000'); R(9, 133, 298, 132, '#120a1c'); R(9, 133, 298, 12, '#2a1438');
+  txt('PITSTOP MENU', 16, 136, 5, '#ffe46a'); txt('UP/DOWN + ENTER  OR  1-9', 300, 137, 4, '#aaa', 'right');
+  SHOP.forEach((it, i) => {
+    const y = 150 + i * 11, sel = i === G.shopSel, ok = it.ride || it.can(P), cost = it.ride ? 0 : it.cost(P);
+    if (sel) { R(10, y - 2, 296, 10, '#3a1a4a'); if (Math.floor(t * 4) % 2) txt('>', 13, y, 5, '#ffe46a', 'left', false); }
+    const name = (i + 1) + '. ' + (it.dyn ? it.dyn(P) : it.name);
+    txt(name, 22, y, 5, it.ride ? '#7aff7a' : ok ? (P.coins >= cost ? '#fff' : '#c88') : '#555', 'left', false);
+    if (!it.ride) txt(ok ? 'RS ' + cost : '--', 300, y, 5, ok ? '#ffe46a' : '#555', 'right', false);
+  });
+  // status panel
+  R(316, 132, 156, 134, '#000'); R(317, 133, 154, 132, '#120a1c');
+  txt('CASH  RS ' + P.coins, 324, 138, 6, '#ffe46a');
+  const S = [['HP', P.hp / 100, condColor(P.hp)], ['FUEL', P.fuel / P.tank, '#ff9a1a'], ['ENGINE', P.engine / 100, condColor(P.engine)], ['TYRES', P.tyre / 100, condColor(P.tyre)], ['CHAIN', P.chain / 100, condColor(P.chain)]];
+  S.forEach(([l, v, c], i) => { txt(l, 324, 154 + i * 12, 5, '#ccc'); bar(372, 154 + i * 12, 90, 5, v, c); });
+  txt(P.fuel.toFixed(1) + '/' + P.tank + 'L', 462, 167, 3, '#fff', 'right', false);
+  txt('GUN: ' + GUNS[P.gun], 324, 218, 5, '#ff9a5a');
+  txt('ARMOR: ' + (P.armor ? 'YES' : 'NO'), 324, 228, 5, P.armor ? '#7aff7a' : '#888');
+  const it = SHOP[G.shopSel]; txt(it.info || '', 324, 242, 4, '#aaa');
+  if (G.shopMsgT > 0) txt(G.shopMsg, 324, 254, 4, G.shopMsg.startsWith('DONE') || G.shopMsg.startsWith('FILLED') ? '#7aff7a' : '#ff5a5a');
+}
+function drawOverlayBox(title, color) {
+  ctx.fillStyle = 'rgba(0,0,0,.72)'; ctx.fillRect(0, 0, W, H);
+  txt(title, 240, 50, 18, color, 'center');
+}
+function drawOver(dt) {
+  G.time += dt; drawWorld(); setCam();
+  drawOverlayBox(G.reason, '#ff3a3a');
+  txt(G.reasonSub || '', 240, 80, 5, '#ddd', 'center');
+  txt('SCORE   ' + pad(G.score, 7), 240, 104, 7, '#fff', 'center');
+  txt('KILLS ' + G.kills + '   DISTANCE ' + G.dist.toFixed(2) + ' KM', 240, 122, 5, '#ccc', 'center');
+  if (G.newHi) txt('NEW HI-SCORE!', 240, 140, 7, '#ffe46a', 'center');
+  if (Math.floor(G.time * 2) % 2) txt('PRESS ENTER TO RIDE AGAIN', 240, 180, 7, '#fff', 'center');
+  if (hit('Enter', 'Space')) startGame();
+}
+function drawClear(dt) {
+  G.time += dt; G.clearT += dt; G.scroll += 200 * dt; setCam(); drawBackground(G.scroll);
+  const P = G.player; P.wf += dt * 16; P.x = Math.min(200, P.x + 60 * dt); P.y = LANES[1]; P.dead = 0; P.inv = 0; drawPlayer();
+  ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.fillRect(0, 0, W, H);
+  txt('STAGE CLEAR!', 240, 24, 18, '#ffe46a', 'center');
+  txt('THE X440 GANG IS SCRAP METAL.', 240, 50, 5, '#fff', 'center');
+  const rows = [['KILLS', G.kills, ''], ['ACCURACY', Math.round(100 * G.hits / Math.max(1, G.shots)) + '%', ''],
+    ['FUEL LEFT BONUS', G.bonus.fuel, G.player.fuel.toFixed(1) + 'L x100'], ['HEALTH BONUS', G.bonus.hp, ''], ['LIVES BONUS', G.bonus.lives, ''],
+    ['NO-COW-HARMED BONUS', G.bonus.cow, G.cowHits ? G.cowHits + ' COWS SHOT :(' : '']];
+  rows.forEach(([a, b, c], i) => { if (G.clearT > 0.4 + i * 0.35) { txt(a, 110, 70 + i * 14, 5, '#ccc'); txt(String(b), 370, 70 + i * 14, 5, '#fff', 'right'); if (c) txt(c, 376, 71 + i * 14, 4, '#888'); } });
+  if (G.clearT > 2.8) {
+    txt('TOTAL ' + pad(G.score, 7), 240, 162, 9, '#ffe46a', 'center');
+    if (G.newHi) txt('NEW HI-SCORE!', 240, 178, 6, '#7aff7a', 'center');
+    txt('NEXT: STAGE 2 - WESTERN GHATS  (COMING SOON)', 240, 200, 5, '#aef', 'center');
+    if (Math.floor(G.time * 2) % 2) txt('PRESS ENTER TO RIDE AGAIN', 240, 222, 7, '#fff', 'center');
+    if (hit('Enter', 'Space')) startGame();
+  }
+}
+
+// ---------- LOOP ----------
+let last = performance.now();
+function loop(now) {
+  const dt = clamp((now - last) / 1000, 0, 0.033); last = now;
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.imageSmoothingEnabled = false;
+  if (hit('KeyM')) { muted = !muted; if (master) master.gain.value = muted ? 0 : 0.5; }
+  updateMusic();
+  if (state === 'loading') { ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 960, 540); }
+  else if (state === 'title') drawTitle(dt);
+  else if (state === 'play') { updatePlay(dt); if (state === 'play') { drawWorld(); drawHUD(); } }
+  else if (state === 'pause') {
+    drawWorld(); drawHUD(); setCam(); ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.fillRect(0, 0, W, H);
+    txt('PAUSED', 240, 110, 16, '#ffe46a', 'center'); txt('PRESS P TO CONTINUE', 240, 136, 6, '#fff', 'center');
+    if (hit('KeyP', 'Escape', 'Enter')) state = 'play';
+  }
+  else if (state === 'shop') { updateShop(dt); if (state === 'shop') drawShop(); }
+  else if (state === 'over') drawOver(dt);
+  else if (state === 'clear') drawClear(dt);
+  for (const k in pressed) pressed[k] = false;
+  requestAnimationFrame(loop);
+}
+// expose for debugging / tests
+window.__thumper = { get G() { return G; }, set state(s) { state = s; }, get state() { return state; }, startGame };
+
+Promise.race([document.fonts.load('8px "Press Start 2P"'), new Promise(r => setTimeout(r, 2000))]).catch(() => {}).then(() => {
+  buildSprites(); genLayers(); G = newGame(); state = 'title'; requestAnimationFrame(loop);
+});
+</script>
+</body>
+</html>
